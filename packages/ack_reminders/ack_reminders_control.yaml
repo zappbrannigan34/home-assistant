@@ -90,6 +90,15 @@ input_number:
     mode: box
     icon: mdi:weather-night
 
+  ack_repeat_interval_minutes:
+    name: "Ack Repeat Interval Minutes"
+    min: 3
+    max: 30
+    step: 1
+    unit_of_measurement: "min"
+    mode: slider
+    icon: mdi:timer-refresh
+
 input_text:
   ack_meeting_url:
     name: "Ack Meeting Url"
@@ -628,39 +637,65 @@ script:
           slot_id: "{{ slot | lower }}"
           active_ent: "input_boolean.ack_{{ slot_id }}_active"
           snooze_ent: "timer.ack_{{ slot_id }}_snooze"
-      # Ступень 1 (0 с)
+          stage2_delay_sec: "{{ 180 if slot_id == 'pill' else 120 }}"
+      # Ступень 1 (0 с): мягкий пуш + Telegram
       - action: script.ack_send_soft_alert
         data:
           slot: "{{ slot_id }}"
-      # Пауза 45 с перед Ступенью 2
+      # Пауза перед первым голосом: 3 мин (180 с) для pill, 2 мин (120 с) для tg/meeting/custom
       - delay:
-          seconds: 45
+          seconds: "{{ stage2_delay_sec | int }}"
       - condition: template
         value_template: >-
           {{ is_state('input_boolean.ack_enabled', 'on')
              and is_state(active_ent, 'on')
              and is_state(snooze_ent, 'idle') }}
-      # Ступень 2 (45 с)
+      # Ступень 2: первый голос и громкий пуш
       - action: script.ack_send_loud_alert
         data:
           slot: "{{ slot_id }}"
-      # Ступень 3: интервалы [2, 2, 3, 5, 5, 5, 10, 10, 15, 15, 15, 15] минут
-      - repeat:
-          for_each: [2, 2, 3, 5, 5, 5, 10, 10, 15, 15, 15, 15]
-          sequence:
-            - delay:
-                minutes: "{{ repeat.item }}"
-            - if:
-                - condition: template
-                  value_template: >-
-                    {{ not (is_state('input_boolean.ack_enabled', 'on')
-                            and is_state(active_ent, 'on')
-                            and is_state(snooze_ent, 'idle')) }}
-              then:
-                - stop: "Напоминание подтверждено или отложено"
-            - action: script.ack_send_loud_alert
-              data:
-                slot: "{{ slot_id }}"
+      # Ступень 3: спокойные человеческие интервалы повторов
+      - if:
+          - condition: template
+            value_template: "{{ slot_id == 'pill' }}"
+        then:
+          # Для бытовых таблеток: спокойно раз в 15-30 минут
+          - repeat:
+              for_each: [15, 15, 15, 15, 20, 20, 30, 30]
+              sequence:
+                - delay:
+                    minutes: "{{ repeat.item }}"
+                - if:
+                    - condition: template
+                      value_template: >-
+                        {{ not (is_state('input_boolean.ack_enabled', 'on')
+                                and is_state(active_ent, 'on')
+                                and is_state(snooze_ent, 'idle')) }}
+                  then:
+                    - stop: "Напоминание подтверждено или отложено"
+                - action: script.ack_send_loud_alert
+                  data:
+                    slot: "{{ slot_id }}"
+        else:
+          # Для tg / meeting / custom: 8 повторов с настраиваемым шагом (по умолч. 7 мин), затем раз в 15 мин
+          - repeat:
+              count: 12
+              sequence:
+                - delay:
+                    minutes: >-
+                      {{ ([states('input_number.ack_repeat_interval_minutes') | int(7), 3] | max)
+                         if repeat.index <= 8 else 15 }}
+                - if:
+                    - condition: template
+                      value_template: >-
+                        {{ not (is_state('input_boolean.ack_enabled', 'on')
+                                and is_state(active_ent, 'on')
+                                and is_state(snooze_ent, 'idle')) }}
+                  then:
+                    - stop: "Напоминание подтверждено или отложено"
+                - action: script.ack_send_loud_alert
+                  data:
+                    slot: "{{ slot_id }}"
 
   # Независимые restart-исполнители по каждому слоту (позволяют мгновенно перезапускать или останавливать один слот без влияния на остальные)
   ack_escalate_tg:
@@ -1113,7 +1148,12 @@ automation:
             target:
               entity_id: input_number.ack_sleep_gap_hours
             data:
-              value: 4
+              value: 3.5
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ack_repeat_interval_minutes
+            data:
+              value: 7
           - action: input_text.set_value
             target:
               entity_id: input_text.ack_meeting_url
@@ -1345,18 +1385,18 @@ automation:
                   - stop: "Дубликат event_id"
               - if:
                   - condition: template
-                    value_template: "{{ ev_id != '' }}"
+                    value_template: "{{ (ev_id | string) != '' }}"
                 then:
                   - action: input_text.set_value
                     target:
                       entity_id: input_text.ack_tg_last_event_id
                     data:
-                      value: "{{ ev_id[:120] }}"
+                      value: "{{ (ev_id | string)[:120] }}"
               - action: input_text.set_value
                 target:
                   entity_id: input_text.ack_tg_active_chat_id
                 data:
-                  value: "{{ chat_id_str[:60] }}"
+                  value: "{{ (chat_id_str | string)[:60] }}"
               - action: script.ack_reminder_start
                 data:
                   slot: "tg"
@@ -1376,8 +1416,8 @@ automation:
                   - condition: template
                     value_template: >-
                       {{ is_state('input_boolean.ack_tg_active', 'on')
-                         and chat_id_str != ''
-                         and chat_id_str == active_chat }}
+                         and (chat_id_str | string) != ''
+                         and (chat_id_str | string) == (active_chat | string) }}
                 then:
                   - action: script.ack_reminder_confirm
                     data:
@@ -1410,48 +1450,73 @@ automation:
           url: "{{ states('input_text.ack_meeting_url') }}"
           snooze_minutes: 4
 
-  # 8. Детектор пробуждения под плавающий график сна (для 1-й таблетки через 15 мин)
+  # 8. Персональный детектор пробуждения под плавающий график сна (для 1-й таблетки через 15 мин)
   - id: "Напоминания: отслеживание пробуждения для приёма таблеток"
     alias: ack_pill_wakeup_detector
-    description: "Отслеживает активность по датчикам движения, свету и снятию телефона с зарядки; после перерыва сна запускает 15-минутный отсчёт до 1-й таблетки."
+    description: "Отслеживает строго личную активность пользователя (зарядка zapphone_2, свет switch_zap, ручное открытие шторы curtain_zap_back); после перерыва сна запускает 15-минутный отсчёт до 1-й таблетки."
     mode: queued
     max: 15
     triggers:
-      - trigger: state
-        entity_id:
-          - binary_sensor.motion_bathroom1_occupancy
-          - binary_sensor.motion_bathroom2_occupancy
-          - binary_sensor.motion_kitchen1_occupancy
-          - binary_sensor.motion_corridor1_occupancy
-        to: "on"
-      - trigger: state
+      # Пробуждение + обновление активности: снятие личного телефона с зарядки
+      - id: "wake_unplug"
+        trigger: state
         entity_id: sensor.zapphone_charger_type_2
         from:
           - "ac"
           - "usb"
           - "wireless"
         to: "none"
-      - trigger: state
-        entity_id:
-          - light.light_bathroom
-          - light.light_corridor
-          - switch.switch_zap
-        to: "on"
+      # Пробуждение + обновление активности: переключение личного света комнаты (исключая unavailable/unknown)
+      - id: "wake_switch"
+        trigger: state
+        entity_id: switch.switch_zap
+        from:
+          - "on"
+          - "off"
+        to:
+          - "on"
+          - "off"
+      # Пробуждение + обновление активности: ручное открытие шторы в комнате (игнорирует утреннюю автоматизацию wakeup в 06:00)
+      - id: "wake_curtain"
+        trigger: state
+        entity_id: cover.curtain_zap_back
+        from:
+          - "closed"
+          - "closing"
+          - "opening"
+        to: "open"
+      # Только обновление ack_last_activity_ts (постановка на зарядку перед сном или днём НЕ запускает пробуждение)
+      - id: "activity_charge"
+        trigger: state
+        entity_id: sensor.zapphone_charger_type_2
+        from: "none"
+        to:
+          - "ac"
+          - "usb"
+          - "wireless"
     actions:
       - variables:
           now_ts: "{{ now().timestamp() }}"
+          wakeup_auto_ts: "{{ as_timestamp(state_attr('automation.wakeup', 'last_triggered'), 0) }}"
           last_act_raw: "{{ states('input_datetime.ack_last_activity_ts') }}"
           last_act_ts: "{{ as_timestamp(last_act_raw, now_ts) }}"
           gap_sec: "{{ (now_ts - last_act_ts) | float(0) }}"
-          sleep_gap_sec: "{{ states('input_number.ack_sleep_gap_hours') | float(4) * 3600 }}"
+          sleep_gap_sec: "{{ states('input_number.ack_sleep_gap_hours') | float(3.5) * 3600 }}"
           cycle_start_raw: "{{ states('input_datetime.ack_pill_cycle_start_ts') }}"
           cycle_start_ts: "{{ as_timestamp(cycle_start_raw, 0) }}"
           cycle_age_sec: "{{ (now_ts - cycle_start_ts) | float(999999) if cycle_start_ts > 86400 else 999999 }}"
           dose2_waiting: "{{ is_state('timer.ack_pill_dose2_gap', 'active') }}"
+      # Игнорируем плановое авто-открытие шторы в 06:00 (automation.wakeup), пока пользователь ещё спит
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'wake_curtain' and (now_ts - wakeup_auto_ts) <= 180 }}"
+        then:
+          - stop: "Игнорируем плановое авто-открытие шторы automation.wakeup"
       - if:
           - condition: template
             value_template: >-
-              {{ is_state('input_boolean.ack_enabled', 'on')
+              {{ trigger.id != 'activity_charge'
+                 and is_state('input_boolean.ack_enabled', 'on')
                  and gap_sec >= sleep_gap_sec
                  and not is_state('input_boolean.ack_pill_active', 'on')
                  and not is_state('timer.ack_pill_wakeup_delay', 'active')
