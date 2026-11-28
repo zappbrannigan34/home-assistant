@@ -59,19 +59,19 @@
 
 ## 🧮 Сглаживание сигнала и 2-DOF PID-регулятор в физических `мл/ч` (`custom_templates/humidity.jinja`)
 
-Вся математика управления комнатами `eva` и `zap` вынесена в единый детерминированный шаблон `custom_templates/humidity.jinja` (`calc_humidity_pid`, минутный такт `/1`, `controller_generation: 1` по аналогии с `custom_templates/ventilation.jinja`):
+Вся математика управления комнатами `eva` и `zap` вынесена в единый детерминированный шаблон `custom_templates/humidity.jinja` (`calc_humidity_pid`, минутный такт `/1`, `controller_generation: 2` по аналогии с `custom_templates/ventilation.jinja`):
 
-1. **Быстрое подавление шума без фазовой слепоты (`lowpass`, `time_constant: 4`)**: нативные сенсоры `sensor.sensor_eva_humidity` и `sensor.sensor_zap_humidity` (~10.8 с интервал) фильтруются через `platform: filter` (`lowpass`, `time_constant: 4`, `precision: 2`, постоянная $\tau \approx 43\text{ с}$ вместо прежних `5 мин`) в `sensor.humidity_filtered` и `sensor.humidity_zap_filtered`, плюс 3-минутная производная `sensor.humidity_slope` / `sensor.humidity_zap_slope` (`platform: derivative`, `"00:03:00"`). На графиках `dashboards/humidity_dashboard.yaml` отображаются реальные `humidity_*_filtered`, историческая кривая `Target Humidity` и `Error` без каузального сглаживания Plotly.
-2. **Производная по измерению (`-dH/dt`, `%/мин`)**: 3-минутный наклон МНК по 4 минутным отсчётам `(3*h0 + h1 - h2 - 3*h3) / 10` (задержка `~2.2 мин` вместо `7.2 мин`, отсутствие рывков при смене уставки, сдвиг буфера строго по минутному триггеру `tick`).
+1. **Подавление конвекционного шума без фазовой слепоты (`lowpass`, `time_constant: 8`)**: нативные сенсоры `sensor.sensor_eva_humidity` и `sensor.sensor_zap_humidity` (~10.8 с интервал) фильтруются через `platform: filter` (`lowpass`, `time_constant: 8`, `precision: 2`, постоянная $\tau \approx 85\text{ с}$ вместо прежних `5 мин`) в `sensor.humidity_filtered` и `sensor.humidity_zap_filtered`, плюс 5-минутная производная `sensor.humidity_slope` / `sensor.humidity_zap_slope` (`platform: derivative`, `"00:05:00"`). На графиках `dashboards/humidity_dashboard.yaml` отображаются реальные `humidity_*_filtered`, историческая кривая `Target Humidity` и `Error` с единым масштабом `%/пиксель` и протяжкой `extend_to_present: true`.
+2. **Производная по измерению (`-dH/dt`, `%/мин`)**: 5-минутный 6-точечный наклон МНК `(5*h0 + 3*h1 + h2 - h3 - 3*h4 - 5*h5) / 35` (подавляет минутный конвекционный шум в ~5.3 раза относительно `v4.8.0`, автоматически переинициализирует буфер `gap_reseed` после простоя HA `> 210 с` без ложного D-скачка и сдвигает буфер строго по минутному триггеру `tick`).
 3. **Ошибка регулирования** (`sensor.humidity_error` / `sensor.humidity_zap_error`): `effective_target − filtered_humidity` с точностью `0.01%` (`round(2)`), без 1-tick лага при смене уставки.
-4. **Физический 2-DOF PID в `мл/ч` с траекторным упреждением интегратора и Anti-Windup** (`sensor.recommended_intensity` / `sensor.humidity_zap_recommended_intensity`):
+4. **Физический 2-DOF PID в `мл/ч` с чистым интегрированием ошибки и Anti-Windup** (`sensor.recommended_intensity` / `sensor.humidity_zap_recommended_intensity`):
    - Устройства работают в **`mode: "boost"` (`"5"`, программа «Интенсивность», `limits.humidity = 0`)**, а регулятор ведёт расчёт в реальных **`мл/ч`** испарения:
      $$u_{\text{raw}} = q_{\text{int}} + q_{\text{ff}} + K_p e - K_d \frac{dH}{dt}$$
-     (`Kp = 180 мл/(ч·%)`, `Ki = 9 мл/(ч·%·мин)` [$T_i = 20\text{ мин}$], `Kd = 990 мл/(ч·%/мин)` [$T_d = 5.5\text{ мин}$], $e_{\text{lead}} = e - 14 \cdot \dot{H}$);
-   - **`equilibrium_ml_h` (`q_int`)** — выученный равновесный расход влаги комнаты (`~180–260 мл/ч`, `Level 3–4`), автоматически замораживаемый при пустом/снятом баке, в `Standby` и при упоре выхода в потолок `Q_7` (исключён Integral Windup);
+     (`Kp = 160 мл/(ч·%)`, `Ki = 3.0 мл/(ч·%·мин)` [$T_i \approx 53\text{ мин}$], `Kd = 350 мл/(ч·%/мин)` [$T_d \approx 2.2\text{ мин}$], без вычитания $T_{\text{lead}} \dot{H}$ из интегратора и с отсечкой положительного D-рывка `d_term <= 0` при пробуждении из `Standby`);
+   - **`equilibrium_ml_h` (`q_int`)** — выученный равновесный расход влаги комнаты (`~180–260 мл/ч`, `Level 3–4`, нижняя физическая граница `max(0.60 * Q_1, 90 мл/ч)`), автоматически замораживаемый при пустом/снятом баке, в `Standby`, при активном догоне из большого дефицита (`error > 1.2%` и `rate > 0.02 %/мин`) и при упоре выхода в потолок `Q_7`;
    - **Прямая компенсация проветривания (`window_ff_ml_h`)**: по положению приводов окон `ventilation` (`cover.drivent_eva_driventokonnyi_privod`, `cover.ventilation_zap_group`) и дефициту абсолютной влажности дом/улица ($\Delta\rho$, г/м³) заранее добавляет до `160 мл/ч` при зимнем открытии окон (летом при $\Delta\rho = 0$ равна `0`);
-   - **Квантователь `мл/ч → ступень 1..7` с адаптивным гистерезисом (`15–22 мл/ч`)**: переводит `u_raw` в откалиброванные ступени `input_text.humidifier_*_consumption_rates`, автоматически схлопывая вырожденные дубли (`|Q_k - Q_{k-1}| < 5 мл/ч`);
-   - **Удержание цели без выключений в `0`**: в штатном зимнем режиме минимальной рабочей ступенью служит `Level 1` (`~69–78 мл/ч`), что сохраняет горячим ТЭН `warm_stream` и исключает `2–6 мин` мёртвой зоны перезапуска. Переход в `0` (`Standby`) происходит только при резком снижении уставки (`error <= -1.2%`) либо если даже на `Level 1` влажность держится выше цели (`error <= -0.45%`, `dH/dt > -0.015 %/мин`) 3 минуты подряд.
+   - **Квантователь `мл/ч → ступень 1..7` с адаптивным гистерезисом (`18–28 мл/ч`, `0.28 * ΔQ`)**: переводит `u_raw` в откалиброванные ступени `input_text.humidifier_*_consumption_rates`, автоматически схлопывая вырожденные дубли (`|Q_k - Q_{k-1}| < 5 мл/ч`);
+   - **Удержание цели без выключений в `0`**: в штатном режиме минимальной рабочей ступенью служит `Level 1` (`~150–155 мл/ч`), что сохраняет горячим ТЭН `warm_stream` и исключает мёртвую зону перезапуска. Переход в `0` (`Standby`) происходит только при сильном снижении уставки (`error <= -1.8%`) либо если даже на `Level 1` влажность держится существенно выше цели (`error <= -0.65%`, `u_raw <= 0.55 * Q_1`, `dH/dt >= -0.01 %/мин`) 6 минут подряд.
 5. **Фактический выход и учёт воды (`Effective Intensity`, `water_consumed`, `hours_remaining`)**:
    - `sensor.humidifier_effective_intensity` / `sensor.humidifier_zap_effective_intensity` отражают фактический `number.*_intensity*` (`1..7`, или `0` в `Standby`/ошибке/снятом баке).
    - `water_consumed` и `hours_remaining` считаются по поуровневой таблице ставок `input_text.humidifier_*_consumption_rates` (`1..7`, мл/ч) и калибруются при полном цикле по `level_1..7_hours` (`history_stats`).
@@ -90,11 +90,11 @@
   - Как только испарено **`>= 120 мл`**, `humidity_refill_verified_commit` фиксирует `cycle_start = pending_cycle_start` задним числом, выставляет `water_consumed = ~120 мл`, включает `warm_stream: on`, очищает алерт и отправляет одно честное `"✅ Бак заправлен"`.
 - **Импульсный классификатор `low_water` и поуровневая автокалибровка (`1..7`, `effective_intensity`):**
   - В `polaris-mqtt` `binary_sensor.*_water_tank` (`state/error/water`) срабатывает от того же поплавка базы: при реальном опустошении на базе авто-сбрасывается `on → off` за `5.15–6.07 с`, а при снятии бака руками держится `'on'` все `55–146 с`. Двухступенчатое ожидание `wait_for_trigger(2s + 10s)` точно отделяет сухой бак (`< 10 с`) от раннего снятия руками (`>= 10 с`, без ложной калибровки и без спама `"💧 Мало воды"`).
-  - Сенсоры `history_stats` `level_1..7_hours` считают часы по `sensor.humidifier_*_effective_intensity` (исключая паузы `Standby`). При полном цикле (`3600..7500 мл`, `total_hrs >= 3.0 ч`, согласованность `±20%`) ставки корректируются пропорционально доле объёма каждого уровня с обеспечением монотонности `r[1] <= ... <= r[7]` и инкрементом `cycles + 1` (`max: 10000`).
+  - Сенсоры `history_stats` `level_1..7_hours` считают часы по `sensor.humidifier_*_effective_intensity` (исключая паузы `Standby`). При полном цикле (`3000..7500 мл`, `total_hrs >= 3.0 ч`, физическая граница ставок `0.75..1.35 * nominal`, согласованность `±20%`) ставки корректируются пропорционально доле объёма каждого уровня с обеспечением монотонности `r[1] <= ... <= r[7]` и инкрементом `cycles + 1` (`max: 10000`).
 
 ---
 
-## 🔧 Состав пакета (v4.8.0)
+## 🔧 Состав пакета (v4.8.1)
 
 ### Архитектурные гарантии и особенности `polaris-mqtt`
 
@@ -178,4 +178,4 @@
 
 **Devices:** Polaris PUH‑9105 / PUH‑2709 (`eva`, `zap`)  
 **Integration:** `polaris-mqtt` (MQTT)  
-**Version пакета:** 4.8.0
+**Version пакета:** 4.8.1

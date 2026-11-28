@@ -9,13 +9,23 @@ views:
       - type: custom:plotly-graph
         # ENTITIES FIRST — $fn stores vars that layout reads
         entities:
-          # 1. Filtered Humidity (y1, lowpass tc=4, ~43s lag, без лишнего Plotly EMA)
+          # 1. Filtered Humidity (y1, lowpass tc=8, ~85s lag, без лишнего Plotly EMA)
           - entity: sensor.humidity_zap_filtered
             name: Humidity
             yaxis: y
+            extend_to_present: true
             filters:
               - fn: |-
-                  ({ys, vars}) => {
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.humidity_zap_filtered']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        vars.hum_min = cur;
+                        vars.hum_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
                     const nums = ys.filter(v => v !== null && v !== '' && !isNaN(+v)).map(Number);
                     if (nums.length > 0) {
                       vars.hum_min = Math.min(...nums);
@@ -36,9 +46,19 @@ views:
           - entity: sensor.humidity_zap_target_humidity
             name: Target
             yaxis: y
+            extend_to_present: true
             filters:
               - fn: |-
-                  ({ys, vars}) => {
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.humidity_zap_target_humidity']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        vars.tgt_min = cur;
+                        vars.tgt_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
                     const nums = ys.filter(v => v !== null && v !== '' && !isNaN(+v)).map(Number);
                     if (nums.length > 0) {
                       vars.tgt_min = Math.min(...nums);
@@ -61,9 +81,19 @@ views:
           - entity: sensor.humidity_zap_error
             name: Error
             yaxis: y2
+            extend_to_present: true
             filters:
               - fn: |-
-                  ({ys, vars}) => {
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.humidity_zap_error']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        vars.err_min = cur;
+                        vars.err_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
                     const nums = ys.filter(v => v !== null && v !== '' && !isNaN(+v)).map(Number);
                     if (nums.length > 0) {
                       vars.err_min = Math.min(...nums);
@@ -84,6 +114,19 @@ views:
           - entity: sensor.humidifier_zap_effective_intensity
             name: Effective Intensity
             yaxis: y3
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.humidifier_zap_effective_intensity']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    return null;
+                  }
             line:
               color: '#AB47BC'
               width: 2
@@ -144,7 +187,7 @@ views:
                   step: hour
                   stepmode: backward
 
-          # y1: Humidity (%) — effective target всегда посередине, симметричный zoom
+          # y1: Humidity (%) — единый масштаб %/пиксель с y2 вокруг текущей уставки
           yaxis:
             title: Humidity (%)
             side: left
@@ -155,12 +198,13 @@ views:
                 const target = parseFloat(hass.states['sensor.humidity_zap_target_humidity']?.state) || 35;
                 const hMin = Math.min(vars.hum_min ?? target, vars.tgt_min ?? target);
                 const hMax = Math.max(vars.hum_max ?? target, vars.tgt_max ?? target);
-                const maxDev = Math.max(Math.abs(hMax - target), Math.abs(hMin - target), 1.5);
-                const padded = maxDev * 1.15;
-                return [target - padded, target + padded];
+                const eMin = vars.err_min ?? 0;
+                const eMax = vars.err_max ?? 0;
+                const span = Math.max(Math.abs(hMax - target), Math.abs(hMin - target), Math.abs(eMax), Math.abs(eMin), 1.5) * 1.15;
+                return [target - span, target + span];
               }
 
-          # y2: Error (%) — одинаковый минимальный размах 1.5% с y1
+          # y2: Error (%) — строго тот же размах span, что и у y1
           yaxis2:
             title: Error (%)
             side: right
@@ -168,12 +212,14 @@ views:
             showgrid: false
             fixedrange: true
             range: |-
-              $fn ({vars}) => {
-                const eMin = vars.err_min ?? -5;
-                const eMax = vars.err_max ?? 5;
-                const maxErr = Math.max(Math.abs(eMin), Math.abs(eMax), 1.5);
-                const padded = maxErr * 1.15;
-                return [-padded, padded];
+              $fn ({vars, hass}) => {
+                const target = parseFloat(hass.states['sensor.humidity_zap_target_humidity']?.state) || 35;
+                const hMin = Math.min(vars.hum_min ?? target, vars.tgt_min ?? target);
+                const hMax = Math.max(vars.hum_max ?? target, vars.tgt_max ?? target);
+                const eMin = vars.err_min ?? 0;
+                const eMax = vars.err_max ?? 0;
+                const span = Math.max(Math.abs(hMax - target), Math.abs(hMin - target), Math.abs(eMax), Math.abs(eMin), 1.5) * 1.15;
+                return [-span, span];
               }
 
           # y3: Effective Intensity (0-7) — hidden axis
@@ -293,11 +339,11 @@ views:
           - entity: sensor.sensor_zap_humidity
             name: Raw Humidity
           - entity: sensor.humidity_zap_slope
-            name: Slope (3m)
+            name: Slope (5m)
           - entity: sensor.humidity_zap_error
             name: Error
           - entity: sensor.humidity_zap_rate
-            name: Rate (OLS 3m)
+            name: Rate (OLS 5m)
           - entity: sensor.humidity_zap_recommended_intensity
             name: Recommended Intensity
             icon: mdi:gauge
@@ -394,13 +440,23 @@ views:
       - type: custom:plotly-graph
         # ENTITIES FIRST — $fn stores vars that layout reads
         entities:
-          # 1. Filtered Humidity (y1, lowpass tc=4, ~43s lag, без лишнего Plotly EMA)
+          # 1. Filtered Humidity (y1, lowpass tc=8, ~85s lag, без лишнего Plotly EMA)
           - entity: sensor.humidity_filtered
             name: Humidity
             yaxis: y
+            extend_to_present: true
             filters:
               - fn: |-
-                  ({ys, vars}) => {
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.humidity_filtered']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        vars.hum_min = cur;
+                        vars.hum_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
                     const nums = ys.filter(v => v !== null && v !== '' && !isNaN(+v)).map(Number);
                     if (nums.length > 0) {
                       vars.hum_min = Math.min(...nums);
@@ -421,9 +477,19 @@ views:
           - entity: sensor.target_humidity
             name: Target
             yaxis: y
+            extend_to_present: true
             filters:
               - fn: |-
-                  ({ys, vars}) => {
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.target_humidity']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        vars.tgt_min = cur;
+                        vars.tgt_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
                     const nums = ys.filter(v => v !== null && v !== '' && !isNaN(+v)).map(Number);
                     if (nums.length > 0) {
                       vars.tgt_min = Math.min(...nums);
@@ -446,9 +512,19 @@ views:
           - entity: sensor.humidity_error
             name: Error
             yaxis: y2
+            extend_to_present: true
             filters:
               - fn: |-
-                  ({ys, vars}) => {
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.humidity_error']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        vars.err_min = cur;
+                        vars.err_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
                     const nums = ys.filter(v => v !== null && v !== '' && !isNaN(+v)).map(Number);
                     if (nums.length > 0) {
                       vars.err_min = Math.min(...nums);
@@ -469,6 +545,19 @@ views:
           - entity: sensor.humidifier_effective_intensity
             name: Effective Intensity
             yaxis: y3
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.humidifier_effective_intensity']?.state);
+                      if (!isNaN(cur)) {
+                        const now = new Date();
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    return null;
+                  }
             line:
               color: '#AB47BC'
               width: 2
@@ -529,7 +618,7 @@ views:
                   step: hour
                   stepmode: backward
 
-          # y1: Humidity (%) — effective target всегда посередине, симметричный zoom
+          # y1: Humidity (%) — единый масштаб %/пиксель с y2 вокруг текущей уставки
           yaxis:
             title: Humidity (%)
             side: left
@@ -540,12 +629,13 @@ views:
                 const target = parseFloat(hass.states['sensor.target_humidity']?.state) || 35;
                 const hMin = Math.min(vars.hum_min ?? target, vars.tgt_min ?? target);
                 const hMax = Math.max(vars.hum_max ?? target, vars.tgt_max ?? target);
-                const maxDev = Math.max(Math.abs(hMax - target), Math.abs(hMin - target), 1.5);
-                const padded = maxDev * 1.15;
-                return [target - padded, target + padded];
+                const eMin = vars.err_min ?? 0;
+                const eMax = vars.err_max ?? 0;
+                const span = Math.max(Math.abs(hMax - target), Math.abs(hMin - target), Math.abs(eMax), Math.abs(eMin), 1.5) * 1.15;
+                return [target - span, target + span];
               }
 
-          # y2: Error (%) — одинаковый минимальный размах 1.5% с y1
+          # y2: Error (%) — строго тот же размах span, что и у y1
           yaxis2:
             title: Error (%)
             side: right
@@ -553,12 +643,14 @@ views:
             showgrid: false
             fixedrange: true
             range: |-
-              $fn ({vars}) => {
-                const eMin = vars.err_min ?? -5;
-                const eMax = vars.err_max ?? 5;
-                const maxErr = Math.max(Math.abs(eMin), Math.abs(eMax), 1.5);
-                const padded = maxErr * 1.15;
-                return [-padded, padded];
+              $fn ({vars, hass}) => {
+                const target = parseFloat(hass.states['sensor.target_humidity']?.state) || 35;
+                const hMin = Math.min(vars.hum_min ?? target, vars.tgt_min ?? target);
+                const hMax = Math.max(vars.hum_max ?? target, vars.tgt_max ?? target);
+                const eMin = vars.err_min ?? 0;
+                const eMax = vars.err_max ?? 0;
+                const span = Math.max(Math.abs(hMax - target), Math.abs(hMin - target), Math.abs(eMax), Math.abs(eMin), 1.5) * 1.15;
+                return [-span, span];
               }
 
           # y3: Effective Intensity (0-7) — hidden axis
@@ -678,11 +770,11 @@ views:
           - entity: sensor.sensor_eva_humidity
             name: Raw Humidity
           - entity: sensor.humidity_slope
-            name: Slope (3m)
+            name: Slope (5m)
           - entity: sensor.humidity_error
             name: Error
           - entity: sensor.humidity_rate
-            name: Rate (OLS 3m)
+            name: Rate (OLS 5m)
           - entity: sensor.recommended_intensity
             name: Recommended Intensity
             icon: mdi:gauge

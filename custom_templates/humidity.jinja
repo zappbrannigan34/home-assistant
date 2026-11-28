@@ -54,7 +54,13 @@
   {%- set st = states[cfg.rec_entity] -%}
   {%- set p = st.attributes if (st is not none and st.attributes is mapping) else {} -%}
   {%- set prev_gen = p.get('controller_generation') | int(0) -%}
-  {%- set is_migrating = (prev_gen != 1) -%}
+  {%- set is_migrating = (prev_gen != 2) -%}
+
+  {%- set now_ts = as_timestamp(now()) -%}
+  {%- set prev_ts_raw = p.get('last_update_ts') -%}
+  {%- set has_prev_ts = (not is_migrating) and is_number(prev_ts_raw) -%}
+  {%- set prev_ts = (prev_ts_raw | float(now_ts - 60.0)) if has_prev_ts else (now_ts - 60.0) -%}
+  {%- set gap_reset = has_prev_ts and ((now_ts - prev_ts) > 210.0) -%}
 
   {# 1. Действующая целевая влажность (inline без 1-tick лага при вводе с дашборда) #}
   {%- set adaptive_on = is_state(cfg.adaptive_bool, 'on') -%}
@@ -67,7 +73,7 @@
     {%- set target = states(cfg.manual_target) | float(40.0) -%}
   {%- endif -%}
 
-  {# 2. Текущая сглаженная влажность (lowpass tc=4, ~43с) и 3-мин наклон МНК по измерению #}
+  {# 2. Текущая сглаженная влажность (lowpass tc=8, ~85с) и 5-мин 6-точечный наклон МНК по измерению #}
   {%- set has_hum_sig = has_value(cfg.filt_hum) or has_value(cfg.raw_hum) -%}
   {%- set raw_h = states(cfg.raw_hum) | float(target) if has_value(cfg.raw_hum) else (states(cfg.filt_hum) | float(target)) -%}
   {%- set filt_h = states(cfg.filt_hum) | float(raw_h) if has_value(cfg.filt_hum) else raw_h -%}
@@ -76,25 +82,33 @@
   {%- set prev_h1 = prev_h0 if (is_migrating or not is_number(p.get('h1'))) else (p.get('h1') | float(prev_h0)) -%}
   {%- set prev_h2 = prev_h1 if (is_migrating or not is_number(p.get('h2'))) else (p.get('h2') | float(prev_h1)) -%}
   {%- set prev_h3 = prev_h2 if (is_migrating or not is_number(p.get('h3'))) else (p.get('h3') | float(prev_h2)) -%}
+  {%- set prev_h4 = prev_h3 if (is_migrating or not is_number(p.get('h4'))) else (p.get('h4') | float(prev_h3)) -%}
+  {%- set prev_h5 = prev_h4 if (is_migrating or not is_number(p.get('h5'))) else (p.get('h5') | float(prev_h4)) -%}
 
-  {%- if is_migrating -%}
+  {%- if is_migrating or gap_reset -%}
     {%- set h0 = filt_h -%}
     {%- set h1 = filt_h -%}
     {%- set h2 = filt_h -%}
     {%- set h3 = filt_h -%}
+    {%- set h4 = filt_h -%}
+    {%- set h5 = filt_h -%}
   {%- elif is_tick -%}
     {%- set h0 = filt_h -%}
     {%- set h1 = prev_h0 -%}
     {%- set h2 = prev_h1 -%}
     {%- set h3 = prev_h2 -%}
+    {%- set h4 = prev_h3 -%}
+    {%- set h5 = prev_h4 -%}
   {%- else -%}
     {%- set h0 = filt_h -%}
     {%- set h1 = prev_h1 -%}
     {%- set h2 = prev_h2 -%}
     {%- set h3 = prev_h3 -%}
+    {%- set h4 = prev_h4 -%}
+    {%- set h5 = prev_h5 -%}
   {%- endif -%}
 
-  {%- set raw_rate = (3.0 * h0 + h1 - h2 - 3.0 * h3) / 10.0 -%}
+  {%- set raw_rate = (5.0 * h0 + 3.0 * h1 + h2 - h3 - 3.0 * h4 - 5.0 * h5) / 35.0 -%}
   {%- set rate = [[raw_rate, -0.25] | max, 0.25] | min -%}
   {%- set error = target - filt_h -%}
   {%- set predicted_error = error - (5.0 * rate) -%}
@@ -136,10 +150,6 @@
     {%- endif -%}
   {%- endfor -%}
 
-  {%- set now_ts = as_timestamp(now()) -%}
-  {%- set prev_ts_raw = p.get('last_update_ts') -%}
-  {%- set has_prev_ts = (not is_migrating) and is_number(prev_ts_raw) -%}
-  {%- set prev_ts = (prev_ts_raw | float(now_ts - 60.0)) if has_prev_ts else (now_ts - 60.0) -%}
   {%- set avail_raw = has_hum_sig and has_target and ns_dev.has_hum -%}
   {%- set grace_hold = (not avail_raw) and (not is_migrating) and has_prev_ts and ((now_ts - prev_ts) < 180.0) -%}
   {%- set avail = avail_raw or grace_hold -%}
@@ -194,58 +204,67 @@
     {%- set q_ff = 0.0 -%}
   {%- endif -%}
 
-  {# 6. 2-DOF PID в физических мл/ч с траекторным упреждением интегратора и честным Anti-Windup #}
-  {%- set KP = 180.0 -%}
-  {%- set KI = 9.0 -%}
-  {%- set KD = 990.0 -%}
-  {%- set T_LEAD = 14.0 -%}
+  {# 6. 2-DOF PID в физических мл/ч: чистое интегрирование ошибки без обнуления T_lead + тихий D-канал #}
+  {%- set KP = 160.0 -%}
+  {%- set KI = 3.0 -%}
+  {%- set KD = 350.0 -%}
 
-  {%- set dt = [[(now_ts - prev_ts) / 60.0, 0.5] | max, 2.0] | min if (is_tick and not is_migrating and not grace_hold) else 0.0 -%}
+  {%- set dt = [[(now_ts - prev_ts) / 60.0, 0.5] | max, 2.0] | min if (is_tick and not is_migrating and not gap_reset and not grace_hold) else 0.0 -%}
 
   {%- set has_prev_rec = (not is_migrating) and (st is not none) and (st.state not in ['unknown', 'unavailable', '']) -%}
   {%- set prev_rec_state = (st.state | int(0)) if has_prev_rec else ns_dev.active_max -%}
   {%- set was_on = (can_run and prev_rec_state > 0) if has_prev_rec else (ns_dev.active_count > 0) -%}
 
+  {%- set q_int_min = [0.60 * q1, 90.0] | max -%}
+  {%- set q_int_max = q7 -%}
   {%- set default_q_int = [[0.48 * q7, q1] | max, 260.0] | min -%}
   {%- set q_int_prev = default_q_int if (is_migrating or not is_number(p.get('equilibrium_ml_h'))) else (p.get('equilibrium_ml_h') | float(default_q_int)) -%}
-  {%- set q_int_max = q7 -%}
 
   {%- set p_term = KP * error -%}
-  {%- set d_term = 0.0 - (KD * rate) -%}
+  {%- set d_raw = 0.0 - (KD * rate) -%}
+  {%- set d_term = d_raw if was_on else ([d_raw, 0.0] | min) -%}
   {%- set u_pre = q_int_prev + q_ff + p_term + d_term -%}
-  {%- set e_lead = error - (T_LEAD * rate) -%}
-  {%- set e_int = 0.0 if (e_lead | abs) <= 0.04 else e_lead -%}
+  {%- set e_int = 0.0 if (error | abs) <= 0.05 else error -%}
 
   {%- if grace_hold -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'sensor_grace_hold' -%}
   {%- elif is_migrating -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'migration_init' -%}
+  {%- elif gap_reset -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
+    {%- set aw_state = 'gap_reseed' -%}
   {%- elif not can_run -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'frozen_device_blocked' -%}
   {%- elif not was_on -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'frozen_standby' -%}
-  {%- elif error <= -1.20 -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+  {%- elif error <= -1.80 -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'frozen_fast_shutoff' -%}
   {%- elif dt <= 0.0 -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'event_hold' -%}
   {%- elif e_int == 0.0 -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'equilibrium_deadband' -%}
+  {%- elif error > 1.20 and rate > 0.02 -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
+    {%- set aw_state = 'frozen_recovery_transit' -%}
+  {%- elif error < -1.20 and rate < -0.02 -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
+    {%- set aw_state = 'frozen_cooldown_transit' -%}
   {%- elif e_int > 0.0 and u_pre >= q7 -%}
-    {%- set q_int = [[q_int_prev, 0.0] | max, q_int_max] | min -%}
+    {%- set q_int = [[q_int_prev, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'clamped_upper_saturation' -%}
-  {%- elif e_int < 0.0 and u_pre <= 0.0 and q_int_prev <= 0.0 -%}
-    {%- set q_int = 0.0 -%}
-    {%- set aw_state = 'clamped_zero_floor' -%}
+  {%- elif e_int < 0.0 and q_int_prev <= q_int_min -%}
+    {%- set q_int = q_int_min -%}
+    {%- set aw_state = 'clamped_lower_floor' -%}
   {%- else -%}
-    {%- set dq_int = [[KI * e_int * dt, -12.0 * dt] | max, 15.0 * dt] | min -%}
-    {%- set q_int = [[q_int_prev + dq_int, 0.0] | max, q_int_max] | min -%}
+    {%- set dq_int = [[KI * e_int * dt, -4.0 * dt] | max, 4.0 * dt] | min -%}
+    {%- set q_int = [[q_int_prev + dq_int, q_int_min] | max, q_int_max] | min -%}
     {%- set aw_state = 'integrating' -%}
   {%- endif -%}
 
@@ -280,7 +299,7 @@
       {%- if ns_q.idx < (ladder_len - 1) -%}
         {%- set q_lo = ladder[ns_q.idx].q -%}
         {%- set q_hi = ladder[ns_q.idx + 1].q -%}
-        {%- set h_up = [[0.22 * (q_hi - q_lo), 15.0] | max, 22.0] | min -%}
+        {%- set h_up = [[0.28 * (q_hi - q_lo), 18.0] | max, 28.0] | min -%}
         {%- set thr_up = [0.5 * (q_lo + q_hi) + h_up, q_hi - 2.0] | min -%}
         {%- if u_raw >= thr_up -%}
           {%- set ns_q.idx = ns_q.idx + 1 -%}
@@ -291,7 +310,7 @@
       {%- if ns_q.idx > 0 -%}
         {%- set q_hi = ladder[ns_q.idx].q -%}
         {%- set q_lo = ladder[ns_q.idx - 1].q -%}
-        {%- set h_dn = [[0.22 * (q_hi - q_lo), 15.0] | max, 22.0] | min -%}
+        {%- set h_dn = [[0.28 * (q_hi - q_lo), 18.0] | max, 28.0] | min -%}
         {%- set thr_dn = [0.5 * (q_lo + q_hi) - h_dn, q_lo + 2.0] | max -%}
         {%- if u_raw <= thr_dn -%}
           {%- set ns_q.idx = ns_q.idx - 1 -%}
@@ -303,7 +322,7 @@
     {%- set quant_lvl = ladder[ns_q.near_idx].lvl -%}
   {%- endif -%}
 
-  {# 8. Управление нижней границей Level 1 <-> Level 0 (выкл ТОЛЬКО при реальном избытке даже на Level 1) #}
+  {# 8. Управление нижней границей Level 1 <-> Level 0 (выкл ТОЛЬКО при устойчивом избытке даже на Level 1) #}
   {%- set prev_l1_mins = 0.0 if (is_migrating or not is_number(p.get('l1_overshoot_minutes'))) else (p.get('l1_overshoot_minutes') | float(0.0)) -%}
 
   {%- if grace_hold -%}
@@ -314,10 +333,12 @@
     {%- set out_h1 = prev_h1 -%}
     {%- set out_h2 = prev_h2 -%}
     {%- set out_h3 = prev_h3 -%}
+    {%- set out_h4 = prev_h4 -%}
+    {%- set out_h5 = prev_h5 -%}
     {%- set next_ts = prev_ts -%}
   {%- elif not was_on -%}
     {%- set wake_demand = (error >= 0.30)
-                          or (error >= 0.12 and (error - 4.0 * rate) >= 0.32)
+                          or (error >= 0.15 and (error - 4.0 * rate) >= 0.35)
                           or (pending_on and error > -0.35) -%}
     {%- if wake_demand -%}
       {%- set rec_lvl = [quant_lvl, 1] | max -%}
@@ -332,17 +353,20 @@
     {%- set out_h1 = h1 -%}
     {%- set out_h2 = h2 -%}
     {%- set out_h3 = h3 -%}
-    {%- set next_ts = now_ts if (is_tick or is_migrating) else prev_ts -%}
+    {%- set out_h4 = h4 -%}
+    {%- set out_h5 = h5 -%}
+    {%- set next_ts = now_ts if (is_tick or is_migrating or gap_reset) else prev_ts -%}
   {%- else -%}
-    {%- if error <= -1.20 -%}
+    {%- if error <= -1.80 -%}
       {%- set rec_lvl = 0 -%}
       {%- set l1_mins = 0.0 -%}
       {%- set mode_str = 'standby_fast_overshoot' -%}
-    {%- elif quant_lvl == 1 and u_raw <= (0.65 * q1) and error <= -0.45 and rate > -0.015 -%}
+    {%- elif quant_lvl == 1 and u_raw <= (0.55 * q1) and error <= -0.65 and rate >= -0.01 -%}
       {%- set next_l1_mins = prev_l1_mins + (dt if is_tick else 0.0) -%}
-      {%- if next_l1_mins >= 3.0 -%}
+      {%- if next_l1_mins >= 6.0 -%}
         {%- set rec_lvl = 0 -%}
         {%- set l1_mins = 0.0 -%}
+        {%- set q_int = [q_int, [0.80 * q1, q_int_min] | max] | min -%}
         {%- set mode_str = 'standby_l1_excess' -%}
       {%- else -%}
         {%- set rec_lvl = 1 -%}
@@ -364,15 +388,17 @@
     {%- set out_h1 = h1 -%}
     {%- set out_h2 = h2 -%}
     {%- set out_h3 = h3 -%}
-    {%- set next_ts = now_ts if (is_tick or is_migrating) else prev_ts -%}
+    {%- set out_h4 = h4 -%}
+    {%- set out_h5 = h5 -%}
+    {%- set next_ts = now_ts if (is_tick or is_migrating or gap_reset) else prev_ts -%}
   {%- endif -%}
 
   {{- {
     'available': avail,
     'state': rec_lvl | int,
     'attributes': {
-      'controller_version': '4.8.0',
-      'controller_generation': 1,
+      'controller_version': '4.8.1',
+      'controller_generation': 2,
       'area_id': cfg.area,
       'device_count': ns_dev.dev_count | int,
       'active_devices': ns_dev.active_count | int,
@@ -398,6 +424,8 @@
       'h1': out_h1 | round(3),
       'h2': out_h2 | round(3),
       'h3': out_h3 | round(3),
+      'h4': out_h4 | round(3),
+      'h5': out_h5 | round(3),
       'last_update_ts': next_ts | round(3)
     }
   } | to_json -}}

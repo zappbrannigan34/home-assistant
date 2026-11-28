@@ -1,7 +1,7 @@
 # package: puh_9105_humidity_multiroom
-# Version: 4.8.0
-# Last Updated: 2026-11-27
-# Changes: True 2-DOF PID in physical ml/h (custom_templates/humidity.jinja), anti-windup, lowpass(4), 3m OLS derivative, window FF, hold Level 1..7 without bang-bang shutoff
+# Version: 4.8.1
+# Last Updated: 2026-11-28
+# Changes: Pure-error 2-DOF PID without T_lead integral wipeout (gen 2), lowpass(8) + 5m 6-pt OLS derivative, wake D-clamp, realistic L1 floor (0.75x) & calibrate_rates >= 3000 ml
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  INPUT BOOLEANS (целевой режим + стейт-машина заправки с защитой от конденсата)
@@ -356,8 +356,8 @@ sensor:
     end: "{{ now() }}"
 
   # ──────────────────────────────────────────────────────────────────────────
-  #  FILTER & DERIVATIVE SENSORS (быстрое подавление шума без фазовой слепоты)
-  #  WirenBoard обновляет влажность каждые ~10.8 с → lowpass time_constant: 4 (~43 с вместо 5 мин)
+  #  FILTER & DERIVATIVE SENSORS (подавление конвекционного шума без фазовой слепоты)
+  #  WirenBoard обновляет влажность каждые ~10.8 с → lowpass time_constant: 8 (~85 с вместо 5 мин)
   # ──────────────────────────────────────────────────────────────────────────
   # Eva (legacy room)
   - platform: filter
@@ -366,7 +366,7 @@ sensor:
     entity_id: sensor.sensor_eva_humidity
     filters:
       - filter: lowpass
-        time_constant: 4
+        time_constant: 8
         precision: 2
 
   - platform: derivative
@@ -375,7 +375,7 @@ sensor:
     unique_id: humidity_slope
     round: 3
     unit_time: min
-    time_window: "00:03:00"
+    time_window: "00:05:00"
 
   # Zap
   - platform: filter
@@ -384,7 +384,7 @@ sensor:
     entity_id: sensor.sensor_zap_humidity
     filters:
       - filter: lowpass
-        time_constant: 4
+        time_constant: 8
         precision: 2
 
   - platform: derivative
@@ -393,7 +393,7 @@ sensor:
     unique_id: humidity_zap_slope
     round: 3
     unit_time: min
-    time_window: "00:03:00"
+    time_window: "00:05:00"
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  TEMPLATE SENSORS
@@ -401,7 +401,7 @@ sensor:
 
 template:
   # ════════════════════════════════════════════════════════════════════════════
-  #  EVA — БЛОК 1: РАСЧЁТ СКОРОСТИ ИЗМЕНЕНИЯ ВЛАЖНОСТИ (3-мин МНК по измерению)
+  #  EVA — БЛОК 1: РАСЧЁТ СКОРОСТИ ИЗМЕНЕНИЯ ВЛАЖНОСТИ (5-мин 6-точ. МНК по измерению)
   # ════════════════════════════════════════════════════════════════════════════
   - trigger:
       - platform: time_pattern
@@ -424,15 +424,20 @@ template:
             {{ prev_rate }}
           {% else %}
             {% set is_tick = (trigger is defined and trigger.id == 'tick') %}
-            {% set p0 = attrs.get('h0', current) | float(current) %}
-            {% set p1 = attrs.get('h1', p0) | float(p0) %}
-            {% set p2 = attrs.get('h2', p1) | float(p1) %}
-            {% set p3 = attrs.get('h3', p2) | float(p2) %}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {% set p0 = current if is_start else (attrs.get('h0', current) | float(current)) %}
+            {% set p1 = current if is_start else (attrs.get('h1', p0) | float(p0)) %}
+            {% set p2 = current if is_start else (attrs.get('h2', p1) | float(p1)) %}
+            {% set p3 = current if is_start else (attrs.get('h3', p2) | float(p2)) %}
+            {% set p4 = current if is_start else (attrs.get('h4', p3) | float(p3)) %}
+            {% set p5 = current if is_start else (attrs.get('h5', p4) | float(p4)) %}
             {% set h0 = current %}
             {% set h1 = p0 if is_tick else p1 %}
             {% set h2 = p1 if is_tick else p2 %}
             {% set h3 = p2 if is_tick else p3 %}
-            {{ ((3.0 * h0 + h1 - h2 - 3.0 * h3) / 10.0) | round(4) }}
+            {% set h4 = p3 if is_tick else p4 %}
+            {% set h5 = p4 if is_tick else p5 %}
+            {{ ((5.0 * h0 + 3.0 * h1 + h2 - h3 - 3.0 * h4 - 5.0 * h5) / 35.0) | round(4) }}
           {% endif %}
         attributes:
           h0: >-
@@ -446,23 +451,38 @@ template:
             {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
             {% set ok = has_value('sensor.humidity_filtered') or has_value('sensor.sensor_eva_humidity') %}
             {% set cur = (states('sensor.humidity_filtered') if has_value('sensor.humidity_filtered') else states('sensor.sensor_eva_humidity')) | float(0) if ok else (attrs.get('h0', 0) | float(0)) %}
-            {{ (attrs.get('h0', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h1', cur)) | float(cur) | round(3) }}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h0', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h1', cur))) | float(cur) | round(3) }}
           h2: >-
             {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
             {% set ok = has_value('sensor.humidity_filtered') or has_value('sensor.sensor_eva_humidity') %}
             {% set cur = (states('sensor.humidity_filtered') if has_value('sensor.humidity_filtered') else states('sensor.sensor_eva_humidity')) | float(0) if ok else (attrs.get('h1', 0) | float(0)) %}
-            {{ (attrs.get('h1', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h2', cur)) | float(cur) | round(3) }}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h1', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h2', cur))) | float(cur) | round(3) }}
           h3: >-
             {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
             {% set ok = has_value('sensor.humidity_filtered') or has_value('sensor.sensor_eva_humidity') %}
             {% set cur = (states('sensor.humidity_filtered') if has_value('sensor.humidity_filtered') else states('sensor.sensor_eva_humidity')) | float(0) if ok else (attrs.get('h2', 0) | float(0)) %}
-            {{ (attrs.get('h2', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h3', cur)) | float(cur) | round(3) }}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h2', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h3', cur))) | float(cur) | round(3) }}
+          h4: >-
+            {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
+            {% set ok = has_value('sensor.humidity_filtered') or has_value('sensor.sensor_eva_humidity') %}
+            {% set cur = (states('sensor.humidity_filtered') if has_value('sensor.humidity_filtered') else states('sensor.sensor_eva_humidity')) | float(0) if ok else (attrs.get('h3', 0) | float(0)) %}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h3', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h4', cur))) | float(cur) | round(3) }}
+          h5: >-
+            {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
+            {% set ok = has_value('sensor.humidity_filtered') or has_value('sensor.sensor_eva_humidity') %}
+            {% set cur = (states('sensor.humidity_filtered') if has_value('sensor.humidity_filtered') else states('sensor.sensor_eva_humidity')) | float(0) if ok else (attrs.get('h4', 0) | float(0)) %}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h4', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h5', cur))) | float(cur) | round(3) }}
           current_humidity: "{{ (states('sensor.humidity_filtered') if has_value('sensor.humidity_filtered') else states('sensor.sensor_eva_humidity')) | float(0) }}"
           raw_humidity: "{{ states('sensor.sensor_eva_humidity') | float(0) | round(2) }}"
           filtered_humidity: "{{ (states('sensor.humidity_filtered') if has_value('sensor.humidity_filtered') else states('sensor.sensor_eva_humidity')) | float(0) | round(2) }}"
-          derivative_slope_3m: "{{ states('sensor.humidity_slope') | float(0) | round(3) }}"
-          filter_type: "ols_3m_lowpass4"
-          minutes_window: 3
+          derivative_slope_5m: "{{ states('sensor.humidity_slope') | float(0) | round(3) }}"
+          filter_type: "ols_5m_lowpass8"
+          minutes_window: 5
 
   # ════════════════════════════════════════════════════════════════════════════
   #  EVA — БЛОК 2: ЦЕЛЬ И ОШИБКА РЕГУЛИРОВАНИЯ
@@ -515,7 +535,7 @@ template:
             {{ states('input_number.humidity_target') | float(35) | round(1) }}
           {% endif %}
         attributes:
-          controller_version: "4.8.0"
+          controller_version: "4.8.1"
           area_id: "eva"
           target_mode: >
             {% if is_state('input_boolean.humidity_adaptive_target', 'on') %}
@@ -624,6 +644,8 @@ template:
           h1: "{{ pid.attributes.h1 }}"
           h2: "{{ pid.attributes.h2 }}"
           h3: "{{ pid.attributes.h3 }}"
+          h4: "{{ pid.attributes.h4 }}"
+          h5: "{{ pid.attributes.h5 }}"
           last_update_ts: "{{ pid.attributes.last_update_ts }}"
 
   # ════════════════════════════════════════════════════════════════════════════
@@ -791,7 +813,7 @@ template:
           {% endif %}
 
   # ════════════════════════════════════════════════════════════════════════════
-  #  ZAP — БЛОК 1: РАСЧЁТ СКОРОСТИ ИЗМЕНЕНИЯ ВЛАЖНОСТИ (3-мин МНК по измерению)
+  #  ZAP — БЛОК 1: РАСЧЁТ СКОРОСТИ ИЗМЕНЕНИЯ ВЛАЖНОСТИ (5-мин 6-точ. МНК по измерению)
   # ════════════════════════════════════════════════════════════════════════════
   - trigger:
       - platform: time_pattern
@@ -814,15 +836,20 @@ template:
             {{ prev_rate }}
           {% else %}
             {% set is_tick = (trigger is defined and trigger.id == 'tick') %}
-            {% set p0 = attrs.get('h0', current) | float(current) %}
-            {% set p1 = attrs.get('h1', p0) | float(p0) %}
-            {% set p2 = attrs.get('h2', p1) | float(p1) %}
-            {% set p3 = attrs.get('h3', p2) | float(p2) %}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {% set p0 = current if is_start else (attrs.get('h0', current) | float(current)) %}
+            {% set p1 = current if is_start else (attrs.get('h1', p0) | float(p0)) %}
+            {% set p2 = current if is_start else (attrs.get('h2', p1) | float(p1)) %}
+            {% set p3 = current if is_start else (attrs.get('h3', p2) | float(p2)) %}
+            {% set p4 = current if is_start else (attrs.get('h4', p3) | float(p3)) %}
+            {% set p5 = current if is_start else (attrs.get('h5', p4) | float(p4)) %}
             {% set h0 = current %}
             {% set h1 = p0 if is_tick else p1 %}
             {% set h2 = p1 if is_tick else p2 %}
             {% set h3 = p2 if is_tick else p3 %}
-            {{ ((3.0 * h0 + h1 - h2 - 3.0 * h3) / 10.0) | round(4) }}
+            {% set h4 = p3 if is_tick else p4 %}
+            {% set h5 = p4 if is_tick else p5 %}
+            {{ ((5.0 * h0 + 3.0 * h1 + h2 - h3 - 3.0 * h4 - 5.0 * h5) / 35.0) | round(4) }}
           {% endif %}
         attributes:
           h0: >-
@@ -836,23 +863,38 @@ template:
             {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
             {% set ok = has_value('sensor.humidity_zap_filtered') or has_value('sensor.sensor_zap_humidity') %}
             {% set cur = (states('sensor.humidity_zap_filtered') if has_value('sensor.humidity_zap_filtered') else states('sensor.sensor_zap_humidity')) | float(0) if ok else (attrs.get('h0', 0) | float(0)) %}
-            {{ (attrs.get('h0', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h1', cur)) | float(cur) | round(3) }}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h0', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h1', cur))) | float(cur) | round(3) }}
           h2: >-
             {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
             {% set ok = has_value('sensor.humidity_zap_filtered') or has_value('sensor.sensor_zap_humidity') %}
             {% set cur = (states('sensor.humidity_zap_filtered') if has_value('sensor.humidity_zap_filtered') else states('sensor.sensor_zap_humidity')) | float(0) if ok else (attrs.get('h1', 0) | float(0)) %}
-            {{ (attrs.get('h1', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h2', cur)) | float(cur) | round(3) }}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h1', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h2', cur))) | float(cur) | round(3) }}
           h3: >-
             {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
             {% set ok = has_value('sensor.humidity_zap_filtered') or has_value('sensor.sensor_zap_humidity') %}
             {% set cur = (states('sensor.humidity_zap_filtered') if has_value('sensor.humidity_zap_filtered') else states('sensor.sensor_zap_humidity')) | float(0) if ok else (attrs.get('h2', 0) | float(0)) %}
-            {{ (attrs.get('h2', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h3', cur)) | float(cur) | round(3) }}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h2', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h3', cur))) | float(cur) | round(3) }}
+          h4: >-
+            {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
+            {% set ok = has_value('sensor.humidity_zap_filtered') or has_value('sensor.sensor_zap_humidity') %}
+            {% set cur = (states('sensor.humidity_zap_filtered') if has_value('sensor.humidity_zap_filtered') else states('sensor.sensor_zap_humidity')) | float(0) if ok else (attrs.get('h3', 0) | float(0)) %}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h3', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h4', cur))) | float(cur) | round(3) }}
+          h5: >-
+            {% set attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
+            {% set ok = has_value('sensor.humidity_zap_filtered') or has_value('sensor.sensor_zap_humidity') %}
+            {% set cur = (states('sensor.humidity_zap_filtered') if has_value('sensor.humidity_zap_filtered') else states('sensor.sensor_zap_humidity')) | float(0) if ok else (attrs.get('h4', 0) | float(0)) %}
+            {% set is_start = (trigger is defined and trigger.id == 'startup') %}
+            {{ (cur if is_start else (attrs.get('h4', cur) if (ok and trigger is defined and trigger.id == 'tick') else attrs.get('h5', cur))) | float(cur) | round(3) }}
           current_humidity: "{{ (states('sensor.humidity_zap_filtered') if has_value('sensor.humidity_zap_filtered') else states('sensor.sensor_zap_humidity')) | float(0) }}"
           raw_humidity: "{{ states('sensor.sensor_zap_humidity') | float(0) | round(2) }}"
           filtered_humidity: "{{ (states('sensor.humidity_zap_filtered') if has_value('sensor.humidity_zap_filtered') else states('sensor.sensor_zap_humidity')) | float(0) | round(2) }}"
-          derivative_slope_3m: "{{ states('sensor.humidity_zap_slope') | float(0) | round(3) }}"
-          filter_type: "ols_3m_lowpass4"
-          minutes_window: 3
+          derivative_slope_5m: "{{ states('sensor.humidity_zap_slope') | float(0) | round(3) }}"
+          filter_type: "ols_5m_lowpass8"
+          minutes_window: 5
 
   # ════════════════════════════════════════════════════════════════════════════
   #  ZAP — БЛОК 2: ЦЕЛЬ И ОШИБКА РЕГУЛИРОВАНИЯ
@@ -903,7 +945,7 @@ template:
             {{ states('input_number.humidity_zap_target') | float(35) | round(1) }}
           {% endif %}
         attributes:
-          controller_version: "4.8.0"
+          controller_version: "4.8.1"
           area_id: "zap"
           target_mode: >
             {% if is_state('input_boolean.humidity_zap_adaptive_target', 'on') %}
@@ -1011,6 +1053,8 @@ template:
           h1: "{{ pid.attributes.h1 }}"
           h2: "{{ pid.attributes.h2 }}"
           h3: "{{ pid.attributes.h3 }}"
+          h4: "{{ pid.attributes.h4 }}"
+          h5: "{{ pid.attributes.h5 }}"
           last_update_ts: "{{ pid.attributes.last_update_ts }}"
 
   # ════════════════════════════════════════════════════════════════════════════
@@ -2190,7 +2234,7 @@ automation:
         state: "on"
       - condition: numeric_state
         entity_id: sensor.humidifier_water_consumed
-        above: 3600
+        above: 3000
         below: 7500
 
     action:
@@ -2289,7 +2333,7 @@ automation:
             {%- set ns = namespace(vals={}) -%}
             {%- for k in ['1','2','3','4','5','6','7'] -%}
               {%- set nom = defaults[k] | float -%}
-              {%- set min_r = nom * 0.45 -%}
+              {%- set min_r = nom * 0.75 -%}
               {%- set max_r = nom * 1.35 -%}
               {%- set old_rate = r[k] | default(nom) | float -%}
               {%- set hrs = h[k] | float(0) -%}
@@ -2950,7 +2994,7 @@ automation:
         state: "on"
       - condition: numeric_state
         entity_id: sensor.humidifier_zap_water_consumed
-        above: 3600
+        above: 3000
         below: 7500
 
     action:
@@ -3047,7 +3091,7 @@ automation:
             {%- set ns = namespace(vals={}) -%}
             {%- for k in ['1','2','3','4','5','6','7'] -%}
               {%- set nom = defaults[k] | float -%}
-              {%- set min_r = nom * 0.45 -%}
+              {%- set min_r = nom * 0.75 -%}
               {%- set max_r = nom * 1.35 -%}
               {%- set old_rate = r[k] | default(nom) | float -%}
               {%- set hrs = h[k] | float(0) -%}
