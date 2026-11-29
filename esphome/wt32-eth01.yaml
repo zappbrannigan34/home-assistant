@@ -1,0 +1,47 @@
+esphome:
+  name: wt32-eth01
+  friendly_name: WT32-ETH01 Bluetooth Proxy
+  platformio_options:
+    board_build.flash_mode: dio
+
+esp32:
+  board: wt32-eth01
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret wt32_eth01_api_key
+
+ota:
+  - platform: esphome
+    password: !secret wt32_eth01_ota_password
+
+ethernet:
+  type: LAN8720
+  mdc_pin: GPIO23
+  mdio_pin: GPIO18
+  clk:
+    pin: GPIO0
+    mode: CLK_EXT_IN
+  phy_addr: 1
+  power_pin: GPIO16
+
+esp32_ble_tracker:
+  scan_parameters:
+    interval: 1100ms
+    window: 1100ms
+    active: true
+
+bluetooth_proxy:
+  active: true
+
+button:
+  - platform: safe_mode
+    name: "Safe Mode Boot"
+    entity_category: diagnostic
+  - platform: restart
+    name: "Restart"
+    entity_category: diagnostic

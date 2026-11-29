@@ -5,3 +5,9 @@ packages/humidity/SESSION_CONTEXT.md
 .secrets.*
 *.secret
 secrets/
+
+# ESPHome secrets & build artifacts
+secrets.yaml
+**/secrets.yaml
+.esphome/
+**/.esphome/

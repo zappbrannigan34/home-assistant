@@ -18,6 +18,22 @@ views:
           - entity: sensor.ack_zappc_bridge_status
             name: Мост на компьютере ZAPPC
 
+      # 1b. Статус Bluetooth-кнопки iTag
+      - type: entities
+        title: Bluetooth-кнопка iTag
+        show_header_toggle: false
+        entities:
+          - entity: binary_sensor.itag_ff0622300437_connection
+            name: Связь с кнопкой
+          - entity: sensor.itag_ff0622300437_battery
+            name: Заряд батареи
+          - entity: sensor.itag_ff0622300437_rssi
+            name: Уровень сигнала
+          - entity: sensor.itag_ff0622300437_last_click
+            name: Последнее нажатие
+          - entity: sensor.itag_ff0622300437_last_click_time
+            name: Время последнего нажатия
+
       # 2. Быстрое управление активными сигналами
       - type: horizontal-stack
         cards:
