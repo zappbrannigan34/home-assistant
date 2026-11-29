@@ -3,6 +3,15 @@ esphome:
   friendly_name: WT32-ETH01 Bluetooth Proxy
   platformio_options:
     board_build.flash_mode: dio
+  on_boot:
+    priority: 600
+    then:
+      - binary_sensor.template.publish:
+          id: itag_connected
+          state: OFF
+      - binary_sensor.template.publish:
+          id: itag_raw_pulse
+          state: OFF
 
 esp32:
   board: wt32-eth01
@@ -29,6 +38,9 @@ ethernet:
   phy_addr: 1
   power_pin: GPIO16
 
+esp32_ble:
+  max_connections: 4
+
 esp32_ble_tracker:
   scan_parameters:
     interval: 1100ms
@@ -37,6 +49,152 @@ esp32_ble_tracker:
 
 bluetooth_proxy:
   active: true
+
+ble_client:
+  - mac_address: "FF:06:22:30:04:37"
+    id: itag_btn
+    auto_connect: true
+    on_connect:
+      then:
+        - logger.log: "iTAG FF:06:22:30:04:37 connected"
+        - binary_sensor.template.publish:
+            id: itag_connected
+            state: ON
+        - delay: 500ms
+        - ble_client.ble_write:
+            id: itag_btn
+            service_uuid: '1802'
+            characteristic_uuid: '2a06'
+            value: [0x00]
+        - delay: 150ms
+        - ble_client.ble_write:
+            id: itag_btn
+            service_uuid: '1803'
+            characteristic_uuid: '2a06'
+            value: [0x00]
+        - delay: 150ms
+        - ble_client.ble_write:
+            id: itag_btn
+            service_uuid: 'ffe0'
+            characteristic_uuid: 'ffe2'
+            value: [0x00]
+        - delay: 150ms
+        - ble_client.ble_write:
+            id: itag_btn
+            service_uuid: 'ffe0'
+            characteristic_uuid: 'ffe7'
+            value: [0x00]
+        - logger.log: "iTAG silence registers written (1802/2a06, 1803/2a06, ffe0/ffe2, ffe0/ffe7 = 0x00)"
+        - delay: 300ms
+        - component.update: itag_battery
+        - component.update: itag_rssi
+    on_disconnect:
+      then:
+        - logger.log: "iTAG FF:06:22:30:04:37 disconnected"
+        - binary_sensor.template.publish:
+            id: itag_connected
+            state: OFF
+
+binary_sensor:
+  - platform: template
+    id: itag_connected
+    name: "Кнопка iTag Связь"
+    device_class: connectivity
+
+  - platform: template
+    id: itag_raw_pulse
+    internal: true
+    on_multi_click:
+      - timing:
+          - ON for at most 0.4s
+          - OFF for at most 0.45s
+          - ON for at most 0.4s
+        invalid_cooldown: 50ms
+        then:
+          - event.trigger:
+              id: itag_click_event
+              event_type: "double"
+          - text_sensor.template.publish:
+              id: itag_last_click
+              state: "Двойное"
+      - timing:
+          - ON for at most 0.4s
+          - OFF for at least 0.45s
+        invalid_cooldown: 50ms
+        then:
+          - event.trigger:
+              id: itag_click_event
+              event_type: "single"
+          - text_sensor.template.publish:
+              id: itag_last_click
+              state: "Одиночное"
+
+event:
+  - platform: template
+    id: itag_click_event
+    name: "Кнопка iTag Нажатие"
+    device_class: button
+    event_types:
+      - "single"
+      - "double"
+
+text_sensor:
+  - platform: template
+    id: itag_last_click
+    name: "Кнопка iTag Последнее нажатие"
+    icon: "mdi:gesture-tap-button"
+
+sensor:
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: itag_btn
+    id: itag_button_notify
+    service_uuid: 'ffe0'
+    characteristic_uuid: 'ffe1'
+    notify: true
+    internal: true
+    force_update: true
+    update_interval: never
+    lambda: |-
+      if (x.empty()) return NAN;
+      return (float) x[0];
+    on_value:
+      then:
+        - binary_sensor.template.publish:
+            id: itag_raw_pulse
+            state: ON
+        - delay: 50ms
+        - binary_sensor.template.publish:
+            id: itag_raw_pulse
+            state: OFF
+
+  - platform: ble_client
+    type: characteristic
+    ble_client_id: itag_btn
+    id: itag_battery
+    name: "Кнопка iTag Заряд батареи"
+    service_uuid: '180f'
+    characteristic_uuid: '2a19'
+    unit_of_measurement: '%'
+    device_class: battery
+    state_class: measurement
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 30min
+    lambda: |-
+      if (x.empty()) return NAN;
+      return (float) x[0];
+
+  - platform: ble_client
+    type: rssi
+    ble_client_id: itag_btn
+    id: itag_rssi
+    name: "Кнопка iTag Уровень сигнала"
+    device_class: signal_strength
+    state_class: measurement
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 30s
 
 button:
   - platform: safe_mode

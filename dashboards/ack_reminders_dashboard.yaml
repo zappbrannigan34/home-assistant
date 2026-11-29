@@ -18,21 +18,21 @@ views:
           - entity: sensor.ack_zappc_bridge_status
             name: Мост на компьютере ZAPPC
 
-      # 1b. Статус Bluetooth-кнопки iTag
+      # 1b. Статус Bluetooth-кнопки iTag (нативно через WT32-ETH01)
       - type: entities
-        title: Bluetooth-кнопка iTag
+        title: Bluetooth-кнопка iTag (WT32-ETH01)
         show_header_toggle: false
         entities:
-          - entity: binary_sensor.itag_ff0622300437_connection
+          - entity: binary_sensor.wt32_eth01_bluetooth_proxy_knopka_itag_sviaz
             name: Связь с кнопкой
-          - entity: sensor.itag_ff0622300437_battery
+          - entity: sensor.wt32_eth01_bluetooth_proxy_knopka_itag_zariad_batarei
             name: Заряд батареи
-          - entity: sensor.itag_ff0622300437_rssi
+          - entity: sensor.wt32_eth01_bluetooth_proxy_knopka_itag_uroven_signala
             name: Уровень сигнала
-          - entity: sensor.itag_ff0622300437_last_click
+          - entity: sensor.wt32_eth01_bluetooth_proxy_knopka_itag_poslednee_nazhatie
             name: Последнее нажатие
-          - entity: sensor.itag_ff0622300437_last_click_time
-            name: Время последнего нажатия
+          - entity: event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie
+            name: Нажатие кнопки
 
       # 2. Быстрое управление активными сигналами
       - type: horizontal-stack

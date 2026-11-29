@@ -1672,18 +1672,30 @@ automation:
         target:
           entity_id: input_boolean.ack_voice_snooze
 
-  # 12. Приём кликов Bluetooth-метки с кнопкой по MQTT
+  # 12. Приём кликов Bluetooth-кнопки iTag (нативно через WT32-ETH01 ESPHome + резервный MQTT)
   - id: "Напоминания: обработка нажатий Bluetooth-кнопки по MQTT"
     alias: ack_ble_button_mqtt_handler
     description: "Одиночное нажатие подтверждает активный сигнал или досрочно отмечает таблетку; двойное — откладывает."
     mode: queued
     max: 10
     triggers:
+      - trigger: state
+        entity_id: event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie
+        not_from:
+          - "unavailable"
+        not_to:
+          - "unavailable"
+          - "unknown"
       - trigger: mqtt
         topic: "homeassistant/ack_reminders/ble_button"
     actions:
       - variables:
-          click_type: "{{ trigger.payload | string | lower | trim }}"
+          click_type: >-
+            {% if trigger.platform == 'mqtt' %}
+              {{ trigger.payload | string | lower | trim }}
+            {% else %}
+              {{ (trigger.to_state.attributes.get('event_type', '') if trigger.to_state is defined else state_attr('event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie', 'event_type')) | default('', true) | string | lower | trim }}
+            {% endif %}
       - choose:
           - conditions:
               - condition: template
