@@ -1,0 +1,10 @@
+bolt:
+  name: Ночная блокировка (анти-открытие)
+  description: Включает внутреннюю блокировку замка Sherlock M1 (opcode 2).
+  fields:
+    mac:
+      name: MAC-адрес замка
+      description: Необязательно, если замок в системе один.
+      example: "F0:D6:3F:2F:0A:E4"
+      selector:
+        text:

@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Замок Xiaomi Sherlock M1 (BLE)",
+        "description": "Укажите локальные ключи шифрования замка (работает полностью без облака через Bluetooth-прокси).",
+        "data": {
+          "name": "Имя устройства (на английском для entity_id)",
+          "mac": "MAC-адрес замка",
+          "ltmk": "Ключ управления LTMK (64 hex-символа)",
+          "beaconkey": "Ключ рекламы MiBeacon (32 hex-символа, опционально)",
+          "post_login_delay": "Пауза стабилизации после логина (с)"
+        }
+      }
+    },
+    "error": {
+      "invalid_mac": "Неверный формат MAC-адреса (ожидается XX:XX:XX:XX:XX:XX)",
+      "invalid_ltmk": "Ключ LTMK должен содержать ровно 64 hex-символа",
+      "invalid_beaconkey": "Ключ MiBeacon должен содержать 32 hex-символа или быть пустым"
+    },
+    "abort": {
+      "already_configured": "Этот замок уже добавлен в Home Assistant",
+      "not_supported": "Устройство не является замком Xiaomi Sherlock M1 (PID 0x0175)"
+    }
+  }
+}

@@ -1,0 +1,63 @@
+# Door Lock (`door_lock`) — Локальная BLE-интеграция Xiaomi Sherlock M1 и автооткрытие у двери
+
+## Назначение / Overview
+
+Пакет объединяет:
+1. Полностью локальное (без китайских облаков и без пайки) управление замком **Xiaomi Sherlock M1** (`yunshi.lock.s2`, `MAC F0:D6:3F:2F:0A:E4`) через интеграцию `custom_components/sherlock_m1` и Ethernet Bluetooth-мост **`WT32-ETH01 Bluetooth Proxy`** (`192.168.88.215`, у входной двери).
+2. Двухэтапное автоматическое открытие двери по приближению носимых BLE-устройств членов семьи (`zap`, `masy`, `eva` — телефоны, смарт-часы, BLE-брелоки) на базе штатной интеграции **`Private BLE Device`** и готового плагина **`Bermuda BLE Trilateration`**.
+
+---
+
+## Защита от ложного открытия изнутри квартиры (Anti-Inside-Unlock)
+
+Замок **никогда** не реагирует просто на близость телефона или часов к двери внутри дома. Для автооткрытия должны одновременно выполниться условия:
+
+1. **Реальный уход из дома (`away → armed`):** трекеры присутствия участника (`input_text.door_lock_<member>_away_trackers`, например `person.zap, device_tracker.zapphone_2`) перешли в `not_home` и продержались вне дома не менее `input_number.door_lock_away_arm_minutes` (`3 мин`). Только после этого зажигается разовый взвод `input_boolean.door_lock_<member>_armed = on`.
+2. **Игнорирование оставленных дома часов/маячков (`stationary_ble_ignore`):** если человек ушёл с телефоном, а смарт-часы оставил на полке в коридоре рядом с `WT32-ETH01`, в момент взвода автоматизация видит, что часы остались в квартире, и заносит их в `input_text.door_lock_stationary_ble_ignore` на время этой прогулки — они не откроют дверь в отсутствие хозяина.
+3. **Разовое срабатывание и автосброс:** при подходе взведённого участника снаружи на расстояние `<= input_number.door_lock_unlock_distance_m` (`2.5 м` по `Bermuda BLE`) или `>= input_number.door_lock_unlock_rssi_dbm` (`-68 dBm`) взвод **немедленно сбрасывается в `off`** до вызова `lock.unlock`. Если дверь открыли обычным ключом, взвод сам гасится через `5 минут` домашнего присутствия (`door_lock_disarm_after_settled_home`).
+4. **Опциональный видеоконтроль снаружи (`input_boolean.door_lock_require_exterior_person`):** при включении дополнительно требует, чтобы камера Frigate перед входной дверью (`binary_sensor.kvartira_person_occupancy` / `delivery_zone`) видела человека снаружи сейчас или в последние `45 секунд`.
+
+---
+
+## Сущности / Key Entities
+
+### Интеграция `sherlock_m1`
+| Entity ID | Тип | Назначение |
+|---|---|---|
+| `lock.sherlock_m1` | `lock` | Основное управление замком (`lock.lock`, `lock.unlock`, сервис `sherlock_m1.bolt`) |
+| `sensor.sherlock_m1_rssi` | `sensor` | Пассивный уровень сигнала BLE замка на прокси (`dBm`) |
+| `sensor.sherlock_m1_temperature` | `sensor` | Температура внутри корпуса замка (`°C`, из потока `0x2002`) |
+| `sensor.sherlock_m1_battery` | `sensor` | Заряд аккумулятора из MiBeacon `0xFE95` (`%`, при наличии пакета `0x100A`) |
+| `sensor.sherlock_m1_last_action` | `sensor` | Последняя выполненная операция (`lock_ok`, `unlock_ok` и др.) |
+
+### Пакет `door_lock_control.yaml`
+| Entity ID | Тип | Назначение |
+|---|---|---|
+| `input_boolean.door_lock_auto_unlock_enabled` | `input_boolean` | Главный рубильник автооткрытия по BLE (по умолчанию выключен до привязки маячков) |
+| `input_boolean.door_lock_require_exterior_person` | `input_boolean` | Требовать подтверждение человека перед дверью от камеры `kvartira` |
+| `input_boolean.door_lock_notify_on_auto_unlock` | `input_boolean` | Уведомлять через `script.notify_dispatch` (`p3_info`) при автооткрытии |
+| `input_boolean.door_lock_zap_armed` / `masy` / `eva` | `input_boolean` | Флаги взвода на возвращение по каждому члену семьи |
+| `input_number.door_lock_unlock_distance_m` | `input_number` | Порог дистанции открытия у двери (`м`, реком. `2.0–2.5 м`) |
+| `input_number.door_lock_unlock_rssi_dbm` | `input_number` | Порог RSSI для датчиков в `dBm` (реком. `-68 dBm`) |
+| `input_number.door_lock_away_arm_minutes` | `input_number` | Выдержка ухода из дома перед взводом (`мин`, реком. `3 мин`) |
+| `input_number.door_lock_unlock_cooldown_sec` | `input_number` | Защитная пауза между автооткрытиями (`с`, реком. `90 с`) |
+| `input_text.door_lock_<member>_away_trackers` | `input_text` | Список `person.*` / `device_tracker.*` через запятую |
+| `input_text.door_lock_<member>_ble_sensors` | `input_text` | Список сенсоров дистанции (`м`) или RSSI (`dBm`) телефонов и часов через запятую |
+| `binary_sensor.door_lock_<member>_away` | `binary_sensor` | Расчётный статус отсутствия дома (`zap`, `masy`, `eva`) |
+| `sensor.door_lock_approaching_member` | `sensor` | Имя подходящего к двери взведённого участника (`none` / `zap` / `masy` / `eva`) |
+
+---
+
+## Как подключить телефоны и часы (Private BLE Device + Bermuda BLE)
+
+1. Достать `16`-байтный ключ `IRK` телефона/часов (iOS/Apple Watch — через Keychain на Mac или ESP32 IRK-сниффер; Android — в приложении Home Assistant Companion включить **BLE Transmitter**, либо в **Bermuda** выбрать статический/iBeacon адрес передатчика Companion App).
+2. В Home Assistant открыть **Настройки → Устройства и службы → Добавить интеграцию → Private BLE Device** и вставить `IRK` — появится `device_tracker` и датчики сигнала/дистанции, которые сразу подхватит **Bermuda BLE Trilateration**.
+3. Вписать созданные сенсоры дистанции (`sensor.<имя>_distance` от Bermuda или Private BLE, можно несколько через запятую: телефон + часы) в:
+   - `input_text.door_lock_zap_ble_sensors`
+   - `input_text.door_lock_masy_ble_sensors`
+   - `input_text.door_lock_eva_ble_sensors`
+   *(Перезагрузка HA и правка YAML не требуются.)*
+4. После установки замка и `WT32-ETH01` на входную дверь включить `input_boolean.door_lock_auto_unlock_enabled` (и по желанию `input_boolean.door_lock_require_exterior_person`).
+
+## Version
+- **1.0.0** (`2026-11-30`) — первичная реализация локального драйвера `custom_components/sherlock_m1` и двухэтапного контура автооткрытия `packages/door_lock`.

@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Xiaomi Sherlock M1 BLE Lock",
+        "description": "Enter local BLE credentials extracted once from Xiaomi Home.",
+        "data": {
+          "name": "Device Name",
+          "mac": "Bluetooth MAC Address",
+          "ltmk": "LTMK Raw Key (64 hex chars)",
+          "beaconkey": "MiBeacon Bindkey (32 hex chars, optional)",
+          "post_login_delay": "Post-login settle delay (seconds)"
+        }
+      }
+    },
+    "error": {
+      "invalid_mac": "Invalid Bluetooth MAC address (expected XX:XX:XX:XX:XX:XX)",
+      "invalid_ltmk": "LTMK must be exactly 64 hex characters (32 bytes)",
+      "invalid_beaconkey": "Beaconkey must be 32 hex characters (16 bytes) or empty"
+    },
+    "abort": {
+      "already_configured": "This Sherlock M1 lock is already configured",
+      "not_supported": "Device is not a Xiaomi Sherlock M1 (PID 0x0175)"
+    }
+  }
+}
