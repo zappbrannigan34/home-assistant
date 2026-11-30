@@ -355,27 +355,28 @@ automation:
         target:
           entity_id: "{{ arm_boolean }}"
 
-  - id: "Замок двери: снятие взвода через 5 минут после возвращения домой"
+  - id: "Замок двери: снятие взвода через 15 минут после возвращения домой"
     alias: door_lock_disarm_after_settled_home
     description: >
-      Если человек открыл дверь обычным ключом, через 5 минут домашнего присутствия
-      сбрасывает взвод возвращения, чтобы подход к двери изнутри квартиры не открыл замок.
+      Если человек открыл дверь обычным ключом, через 15 минут домашнего присутствия
+      сбрасывает взвод возвращения (запас на парковку во дворе и лифт внутри GPS-зоны home),
+      чтобы подход к двери изнутри квартиры позже не открыл замок.
     mode: parallel
     trigger:
       - platform: state
         entity_id: binary_sensor.door_lock_zap_away
         to: "off"
-        for: "00:05:00"
+        for: "00:15:00"
         id: zap
       - platform: state
         entity_id: binary_sensor.door_lock_masy_away
         to: "off"
-        for: "00:05:00"
+        for: "00:15:00"
         id: masy
       - platform: state
         entity_id: binary_sensor.door_lock_eva_away
         to: "off"
-        for: "00:05:00"
+        for: "00:15:00"
         id: eva
     variables:
       arm_boolean: "input_boolean.door_lock_{{ trigger.id }}_armed"
