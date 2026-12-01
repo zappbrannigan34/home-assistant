@@ -1,5 +1,5 @@
 # package: door_lock_control
-# Version: 1.0.3
+# Version: 1.0.4
 # Last Updated: 2026-12-01
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
 #          Bluetooth-прокси WT32-ETH01, открытие с Bluetooth-кнопки iTag и двухэтапное
@@ -375,38 +375,58 @@ automation:
       - action: input_boolean.turn_on
         target:
           entity_id: "{{ arm_boolean }}"
-      - if:
-          - condition: template
-            value_template: "{{ trigger.id == 'zap' }}"
-        then:
-          - action: notify.mobile_app_zapphone
-            continue_on_error: true
-            data:
-              message: "command_ble_transmitter"
-              data:
-                command: "turn_on"
-                ttl: 0
-                priority: "high"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ trigger.id == 'zap' }}"
+            sequence:
+              - action: notify.mobile_app_zapphone
+                continue_on_error: true
+                data:
+                  message: "command_ble_transmitter"
+                  data:
+                    command: "turn_on"
+                    ttl: 0
+                    priority: "high"
+          - conditions:
+              - condition: template
+                value_template: "{{ trigger.id == 'masy' }}"
+            sequence:
+              - action: notify.mobile_app_masy
+                continue_on_error: true
+                data:
+                  message: "command_ble_transmitter"
+                  data:
+                    command: "turn_on"
+                    ttl: 0
+                    priority: "high"
 
   - id: "Замок двери: тихий запуск BLE-маяка при входе во двор"
     alias: door_lock_wake_ble_on_geofence_entry
     description: >
       Страховка на случай перезагрузки телефона вне дома: при входе в 100-метровую
       GPS-зону home тихо отправляет служебную команду включения BLE-передатчика.
-    mode: single
+    mode: parallel
     trigger:
       - platform: state
         entity_id: binary_sensor.door_lock_zap_away
         to: "off"
+        id: zap
+      - platform: state
+        entity_id: binary_sensor.door_lock_masy_away
+        to: "off"
+        id: masy
+    variables:
+      arm_boolean: "input_boolean.door_lock_{{ trigger.id }}_armed"
+      notify_service: "notify.mobile_app_{{ 'zapphone' if trigger.id == 'zap' else 'masy' }}"
     condition:
       - condition: state
         entity_id: input_boolean.door_lock_auto_unlock_enabled
         state: "on"
-      - condition: state
-        entity_id: input_boolean.door_lock_zap_armed
-        state: "on"
+      - condition: template
+        value_template: "{{ is_state(arm_boolean, 'on') }}"
     action:
-      - action: notify.mobile_app_zapphone
+      - action: "{{ notify_service }}"
         continue_on_error: true
         data:
           message: "command_ble_transmitter"
