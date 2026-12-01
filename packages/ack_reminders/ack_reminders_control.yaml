@@ -118,7 +118,7 @@ input_text:
 
   ack_tg_active_chat_id:
     name: "Ack Tg Active Chat Id"
-    max: 64
+    max: 255
     icon: mdi:forum
 
   # Стадия цикла таблеток: idle | wakeup_wait | dose1_due | dose2_wait | dose2_due | done
@@ -828,6 +828,16 @@ script:
         continue_on_error: true
         target:
           entity_id: "script.ack_escalate_{{ slot_id }}"
+      # Очищаем список активных чатов при подтверждении слота tg
+      - if:
+          - condition: template
+            value_template: "{{ slot_id == 'tg' }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ack_tg_active_chat_id
+            data:
+              value: ""
       # Очистка пуша строго на zapphone (masy не трогаем!)
       - action: notify.mobile_app_zapphone
         continue_on_error: true
@@ -1336,9 +1346,11 @@ automation:
   # 6. Вебхук от Telegram-слушателя (ZAPNOTEBOOK / резерв ZAPPC)
   - id: "Напоминания: приём событий Телеграма по вебхуку"
     alias: ack_webhook_telegram_receiver
-    description: "Принимает heartbeat, trigger_mention и auto_ack по защищённому webhook_id."
+    description: "Принимает heartbeat, trigger_mention и auto_ack по защищённому webhook_id. Поддерживает многочатовый список активных chat_id в ack_tg_active_chat_id."
     mode: queued
     max: 30
+    trace:
+      stored_traces: 30
     triggers:
       - trigger: webhook
         webhook_id: !secret ack_reminders_webhook_id
@@ -1371,6 +1383,26 @@ automation:
                   ev_id: "{{ payload.get('event_id', '') | string | trim }}"
                   last_ev: "{{ states('input_text.ack_tg_last_event_id') | default('', true) | trim }}"
                   chat_id_str: "{{ payload.get('chat_id', '') | string | trim }}"
+                  prev_raw: "{{ states('input_text.ack_tg_active_chat_id') | default('', true) | trim }}"
+                  prev_list: >-
+                    {% if is_state('input_boolean.ack_tg_active', 'on') and prev_raw not in ['', 'unknown', 'unavailable', 'none'] %}
+                      {{ prev_raw.split(',') | map('trim') | reject('equalto', '') | list }}
+                    {% else %}
+                      {{ [] }}
+                    {% endif %}
+                  merged_csv: >-
+                    {% set items = prev_list | list %}
+                    {% if chat_id_str != '' %}
+                      {% set items = (items | reject('equalto', chat_id_str) | list) + [chat_id_str] %}
+                    {% endif %}
+                    {% set ns = namespace(out='') %}
+                    {% for cid in items | reverse %}
+                      {% set cand = cid if ns.out == '' else (cid ~ ',' ~ ns.out) %}
+                      {% if (cand | length) <= 250 %}
+                        {% set ns.out = cand %}
+                      {% endif %}
+                    {% endfor %}
+                    {{ ns.out }}
                   sender_name: "{{ (payload.get('sender') or payload.get('sender_name') or 'Коллега') | string | trim }}"
                   chat_title: "{{ payload.get('chat_title', 'Телеграм') | string | trim }}"
                   preview: "{{ payload.get('text', 'Вас упомянули в сообщении') | string | trim }}"
@@ -1396,7 +1428,7 @@ automation:
                 target:
                   entity_id: input_text.ack_tg_active_chat_id
                 data:
-                  value: "{{ (chat_id_str | string)[:60] }}"
+                  value: "{{ merged_csv }}"
               - action: script.ack_reminder_start
                 data:
                   slot: "tg"
@@ -1411,18 +1443,53 @@ automation:
             sequence:
               - variables:
                   chat_id_str: "{{ payload.get('chat_id', '') | string | trim }}"
-                  active_chat: "{{ states('input_text.ack_tg_active_chat_id') | default('', true) | trim }}"
+                  reason_raw: "{{ payload.get('reason', '') | string | trim }}"
+                  reason_label: >-
+                    {% set rmap = {
+                      'inbox_read': 'прочтение в чате',
+                      'outgoing_reply': 'ответ в чате',
+                      'owner_reaction': 'реакция в чате',
+                      'forum_topic_read': 'прочтение темы в чате',
+                      'triage_pickup': 'взято в работу ассистентом',
+                      'bot_ack': 'подтверждено в триаж-боте',
+                      'bot_approve': 'подтверждено выполнение в боте',
+                      'bot_ignore': 'скрыто в триаж-боте',
+                      'bot_backlog': 'перенесено в бэклог в боте',
+                      'bot_reply': 'ответ в триаж-боте',
+                      'ui_approve': 'подтверждено в панели',
+                      'ui_ignore': 'скрыто в панели',
+                      'ui_comment': 'комментарий в панели',
+                      'ui_refresh': 'обновлено в панели'
+                    } %}
+                    {{ rmap.get(reason_raw, 'ответ/прочтение в чате') }}
+                  active_raw: "{{ states('input_text.ack_tg_active_chat_id') | default('', true) | trim }}"
+                  active_list: >-
+                    {% if active_raw not in ['', 'unknown', 'unavailable', 'none'] %}
+                      {{ active_raw.split(',') | map('trim') | reject('equalto', '') | list }}
+                    {% else %}
+                      {{ [] }}
+                    {% endif %}
+                  chat_matched: "{{ (chat_id_str != '') and (chat_id_str in active_list) }}"
+                  remaining_list: "{{ active_list | reject('equalto', chat_id_str) | list }}"
+                  remaining_csv: "{{ remaining_list | join(',') }}"
               - if:
                   - condition: template
-                    value_template: >-
-                      {{ is_state('input_boolean.ack_tg_active', 'on')
-                         and (chat_id_str | string) != ''
-                         and (chat_id_str | string) == (active_chat | string) }}
+                    value_template: "{{ is_state('input_boolean.ack_tg_active', 'on') and chat_matched }}"
                 then:
-                  - action: script.ack_reminder_confirm
-                    data:
-                      slot: "tg"
-                      source_label: "Авто-отбой: ответ/прочтение в чате"
+                  - if:
+                      - condition: template
+                        value_template: "{{ (remaining_list | length) == 0 }}"
+                    then:
+                      - action: script.ack_reminder_confirm
+                        data:
+                          slot: "tg"
+                          source_label: "Авто-отбой: {{ reason_label }}"
+                    else:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ack_tg_active_chat_id
+                        data:
+                          value: "{{ remaining_csv[:250] }}"
 
   # 7. Утреннее совещание в 09:55:00 по рабочим дням РФ
   - id: "Напоминания: утреннее совещание в 09:55 по рабочим дням"
