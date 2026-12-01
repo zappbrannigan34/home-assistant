@@ -12,7 +12,19 @@
 yandex_smart_home:
   entity_config:
     lock.sherlock_m1:
+      type: devices.types.openable
       slow: true
+      custom_ranges:
+        open:
+          state_template: "{{ 100 if is_state('lock.sherlock_m1', 'unlocked') else 0 }}"
+          set_value:
+            action: "lock.{{ 'unlock' if value > 0 else 'lock' }}"
+            target:
+              entity_id: lock.sherlock_m1
+          range:
+            min: 0
+            max: 100
+            precision: 100
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  INPUT HELPERS (строго без initial:, чтобы настройки переживали рестарты HA)
