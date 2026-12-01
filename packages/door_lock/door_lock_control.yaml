@@ -1,9 +1,9 @@
 # package: door_lock_control
-# Version: 1.0.2
+# Version: 1.0.3
 # Last Updated: 2026-12-01
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
-#          Bluetooth-прокси WT32-ETH01 и двухэтапное автооткрытие по возвращении
-#          домой (Private BLE Device + Bermuda BLE) с защитой от ложных срабатываний изнутри.
+#          Bluetooth-прокси WT32-ETH01, открытие с Bluetooth-кнопки iTag и двухэтапное
+#          автооткрытие по возвращении домой (Private BLE Device + Bermuda BLE).
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  YANDEX SMART HOME (slow: true исключает 3-секундный таймаут Алисы на 16-с BLE цикле)
@@ -477,9 +477,6 @@ automation:
         alias: "Защита от повторного срабатывания по cooldown"
         value_template: "{{ (as_timestamp(now()) - last_ts) >= cooldown_sec }}"
       - condition: template
-        alias: "Замок сейчас не открыт"
-        value_template: "{{ not is_state('lock.sherlock_m1', 'unlocked') }}"
-      - condition: template
         alias: "Опциональное подтверждение человека перед дверью по камере Frigate kvartira"
         value_template: >
           {% if not is_state('input_boolean.door_lock_require_exterior_person', 'on') %}
@@ -490,7 +487,7 @@ automation:
                or (as_timestamp(now()) - as_timestamp(states.binary_sensor.kvartira_person_occupancy.last_changed, 0)) <= 45 }}
           {% endif %}
     action:
-      # Сначала снимаем взвод и фиксируем таймштамп, чтобы гарантировать ровно 1 открытие
+      # Сначала снимаем взвод и очищаем список стационарных маячков участника
       - action: input_boolean.turn_off
         target:
           entity_id: "{{ arm_boolean }}"
@@ -498,26 +495,99 @@ automation:
         data:
           ble_list_entity: "{{ ble_text_entity }}"
           mode_op: "remove"
-      - action: input_datetime.set_datetime
-        target:
-          entity_id: input_datetime.door_lock_last_auto_unlock
-        data:
-          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+      # Если замок уже открывается кнопкой/Алисой (14–18 с цикл) или открылся < 30 с назад — не крутим мотор повторно
+      - if:
+          - condition: template
+            alias: "Замок не занят текущей операцией и не был открыт только что (< 30 с)"
+            value_template: >
+              {% set st = states('lock.sherlock_m1') %}
+              {% set age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
+              {{ st not in ['unlocking', 'locking', 'unavailable'] and not (st == 'unlocked' and age < 30) }}
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.door_lock_last_auto_unlock
+            data:
+              datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+          - action: lock.unlock
+            target:
+              entity_id: lock.sherlock_m1
+          - if:
+              - condition: state
+                entity_id: input_boolean.door_lock_notify_on_auto_unlock
+                state: "on"
+            then:
+              - action: script.notify_dispatch
+                continue_on_error: true
+                data:
+                  level: p3_info
+                  title: "Входная дверь открыта"
+                  message: "Автооткрытие замка Sherlock M1 по приближению BLE ({{ member }})."
+                  tag: "door_lock_auto_unlock"
+
+  - id: "Замок двери: открытие с Bluetooth-кнопки iTag"
+    alias: door_lock_ble_button_unlock
+    description: >
+      Открывает замок Xiaomi Sherlock M1 при нажатии Bluetooth-кнопки iTag (WT32-ETH01)
+      с учётом 14–18 с времени BLE-рукопожатия и поворота мотора: режим single + silent
+      и проверка состояния unlocking/locking игнорируют повторные нажатия во время цикла
+      и в течение 10 с после открытия, исключая очередь команд и повторный прокрут мотора.
+    mode: single
+    max_exceeded: silent
+    trigger:
+      - platform: state
+        entity_id: event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie
+        not_from:
+          - "unavailable"
+        not_to:
+          - "unavailable"
+          - "unknown"
+    condition:
+      - condition: template
+        alias: "Свежее физическое нажатие (защита от восстановления старого таймштампа при старте HA)"
+        value_template: >
+          {{ trigger.to_state is not none
+             and (trigger.from_state is none or trigger.to_state.state != trigger.from_state.state)
+             and ((as_timestamp(now()) - as_timestamp(trigger.to_state.state, 0)) | abs < 15) }}
+      - condition: template
+        alias: "Замок сейчас не выполняет BLE-команду открытия или закрытия"
+        value_template: >
+          {{ states('lock.sherlock_m1') not in ['unlocking', 'locking', 'unavailable'] }}
+      - condition: template
+        alias: "Защита от повторного прокрута сразу после завершения открытия (10 с)"
+        value_template: >
+          {% set st = states('lock.sherlock_m1') %}
+          {% set age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
+          {{ not (st == 'unlocked' and age < 10) }}
+    action:
+      # Если вернувшийся участник уже в домашней зоне/у двери и открыл замок кнопкой — снимаем его взвод автооткрытия
+      - repeat:
+          for_each:
+            - "zap"
+            - "masy"
+            - "eva"
+          sequence:
+            - if:
+                - condition: template
+                  value_template: >
+                    {{ is_state('input_boolean.door_lock_' ~ repeat.item ~ '_armed', 'on')
+                       and (is_state('binary_sensor.door_lock_' ~ repeat.item ~ '_away', 'off')
+                            or is_state('sensor.door_lock_approaching_member', repeat.item)) }}
+              then:
+                - action: input_boolean.turn_off
+                  target:
+                    entity_id: "input_boolean.door_lock_{{ repeat.item }}_armed"
+                - action: script.door_lock_refresh_stationary_ble_ignore
+                  data:
+                    ble_list_entity: "input_text.door_lock_{{ repeat.item }}_ble_sensors"
+                    mode_op: "remove"
+      # Вызов lock.unlock удерживает mode: single на всё реальное время BLE + мотора (~14–18 с)
       - action: lock.unlock
+        continue_on_error: true
         target:
           entity_id: lock.sherlock_m1
-      - if:
-          - condition: state
-            entity_id: input_boolean.door_lock_notify_on_auto_unlock
-            state: "on"
-        then:
-          - action: script.notify_dispatch
-            continue_on_error: true
-            data:
-              level: p3_info
-              title: "Входная дверь открыта"
-              message: "Автооткрытие замка Sherlock M1 по приближению BLE ({{ member }})."
-              tag: "door_lock_auto_unlock"
+      # Пауза 4 с на штатное закрытие GATT-сессии прокси WT32-ETH01 после поворота замка
+      - delay: "00:00:04"
 
   - id: "Замок двери: уведомление при ошибке или заклинивании"
     alias: door_lock_jammed_alert

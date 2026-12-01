@@ -18,22 +18,6 @@ views:
           - entity: sensor.ack_zappc_bridge_status
             name: Мост на компьютере ZAPPC
 
-      # 1b. Статус Bluetooth-кнопки iTag (нативно через WT32-ETH01)
-      - type: entities
-        title: Bluetooth-кнопка iTag (WT32-ETH01)
-        show_header_toggle: false
-        entities:
-          - entity: binary_sensor.wt32_eth01_bluetooth_proxy_knopka_itag_sviaz
-            name: Связь с кнопкой
-          - entity: sensor.wt32_eth01_bluetooth_proxy_knopka_itag_zariad_batarei
-            name: Заряд батареи
-          - entity: sensor.wt32_eth01_bluetooth_proxy_knopka_itag_uroven_signala
-            name: Уровень сигнала
-          - entity: sensor.wt32_eth01_bluetooth_proxy_knopka_itag_poslednee_nazhatie
-            name: Последнее нажатие
-          - entity: event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie
-            name: Нажатие кнопки
-
       # 2. Быстрое управление активными сигналами
       - type: horizontal-stack
         cards:
@@ -74,7 +58,6 @@ views:
 
           **Другие способы управления:**
           - **Авто-отбой в Телеграме:** как только вы прочитали сообщение или ответили в нужном чате, напоминание снимается автоматически.
-          - **Bluetooth-кнопка:** 1 нажатие — подтвердить активный сигнал (или досрочно отметить таблетку, если активных сигналов нет); 2 нажатия — отложить.
 
       # 3. Активные каналы по слотам
       - type: entities
