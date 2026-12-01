@@ -60,4 +60,5 @@
 4. После установки замка и `WT32-ETH01` на входную дверь включить `input_boolean.door_lock_auto_unlock_enabled` (и по желанию `input_boolean.door_lock_require_exterior_person`).
 
 ## Version
+- **1.0.1** (`2026-12-01`) — увеличено окно прихода во двор до `15 мин` и добавлен тихий автозапуск BLE-передатчика (`door_lock_wake_ble_on_geofence_entry`) при входе в домашнюю GPS-зону на случай перезагрузки смартфона вне дома.
 - **1.0.0** (`2026-11-30`) — первичная реализация локального драйвера `custom_components/sherlock_m1` и двухэтапного контура автооткрытия `packages/door_lock`.
