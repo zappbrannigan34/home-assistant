@@ -1,0 +1,358 @@
+# package: pet_fountain_notifications
+# Version: 1.0.0
+# Last Updated: 2026-12-01
+# Purpose: Уведомления в Telegram о состоянии умной поилки Xiaomi Mijia Smart Pet Water Dispenser 2 (xiaomi.pet_waterer.70m2) через общий диспетчер notifications
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  INPUT BOOLEANS (флаги отправленных уведомлений)
+#  ВАЖНО: без initial:, чтобы HA восстанавливал состояние из .storage после рестарта
+# ──────────────────────────────────────────────────────────────────────────────
+
+input_boolean:
+  pet_fountain_water_shortage_warned:
+    name: "Pet Fountain Water Shortage Warned"
+    icon: mdi:water-alert
+
+  pet_fountain_pump_block_warned:
+    name: "Pet Fountain Pump Block Warned"
+    icon: mdi:pump-off
+
+  pet_fountain_battery_low_warned:
+    name: "Pet Fountain Battery Low Warned"
+    icon: mdi:battery-alert
+
+  pet_fountain_filter_low_warned:
+    name: "Pet Fountain Filter Low Warned"
+    icon: mdi:air-filter
+
+  pet_fountain_filter_empty_warned:
+    name: "Pet Fountain Filter Empty Warned"
+    icon: mdi:air-filter
+
+  pet_fountain_offline_warned:
+    name: "Pet Fountain Offline Warned"
+    icon: mdi:wifi-off
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  AUTOMATIONS (маршрутизация через общий пакет notifications)
+# ──────────────────────────────────────────────────────────────────────────────
+
+automation:
+  # 1. Нехватка воды в поилке (1 раз за цикл до долива)
+  - id: "Умная поилка — мало воды"
+    alias: pet_fountain_water_shortage_alert
+    description: >-
+      Отправляет однократное уведомление в Telegram, когда датчик умной поилки
+      фиксирует нехватку воды.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.xiaomi_cn_2019475279_70m2_water_shortage_status_p_2_10
+        to: "on"
+        for:
+          minutes: 1
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_water_shortage_warned
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.pet_fountain_water_shortage_warned
+      - action: script.notify_dispatch
+        data:
+          level: p3_info
+          tag: "pet_fountain_water_shortage"
+          title: "💧 Мало воды в умной поилке (Кухня)"
+          message: >-
+            В умной поилке заканчивается вода — пора долить.
+            Заряд батареи: {{ states('sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1') }}%,
+            фильтр: {{ states('sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1') }}%.
+
+  # 2. Сброс предупреждения о нехватке воды после долива
+  - id: "Умная поилка — вода долита"
+    alias: pet_fountain_water_shortage_clear
+    description: >-
+      Сбрасывает флаг нехватки воды и очищает уведомление после долива.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.xiaomi_cn_2019475279_70m2_water_shortage_status_p_2_10
+        to: "off"
+        for:
+          minutes: 1
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_water_shortage_warned
+        state: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.pet_fountain_water_shortage_warned
+      - action: script.notify_clear
+        data:
+          tag: "pet_fountain_water_shortage"
+          clear_mobile: true
+
+  # 3. Блокировка насоса поилки
+  - id: "Умная поилка — блокировка насоса"
+    alias: pet_fountain_pump_block_alert
+    description: >-
+      Отправляет однократное уведомление при обнаружении блокировки насоса поилки.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.xiaomi_cn_2019475279_70m2_pump_block_p_9_12
+        to: "on"
+        for:
+          minutes: 1
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_pump_block_warned
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.pet_fountain_pump_block_warned
+      - action: script.notify_dispatch
+        data:
+          level: p3_info
+          tag: "pet_fountain_pump_block"
+          title: "⚠️ Заблокирован насос умной поилки (Кухня)"
+          message: >-
+            Поилка сообщила о блокировке насоса — проверьте крыльчатку и промойте префильтр.
+
+  # 4. Сброс предупреждения о блокировке насоса
+  - id: "Умная поилка — насос разблокирован"
+    alias: pet_fountain_pump_block_clear
+    description: >-
+      Сбрасывает флаг блокировки насоса после восстановления работы.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.xiaomi_cn_2019475279_70m2_pump_block_p_9_12
+        to: "off"
+        for:
+          minutes: 1
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_pump_block_warned
+        state: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.pet_fountain_pump_block_warned
+      - action: script.notify_clear
+        data:
+          tag: "pet_fountain_pump_block"
+          clear_mobile: true
+
+  # 5. Низкий заряд аккумулятора поилки (<= 20% или флаг low_battery)
+  - id: "Умная поилка — низкий заряд аккумулятора"
+    alias: pet_fountain_battery_low_alert
+    description: >-
+      Отправляет однократное уведомление о необходимости зарядить аккумулятор умной поилки.
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1
+        below: 21
+        for:
+          minutes: 2
+      - trigger: state
+        entity_id: binary_sensor.xiaomi_cn_2019475279_70m2_low_battery_p_9_5
+        to: "on"
+        for:
+          minutes: 2
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_battery_low_warned
+        state: "off"
+      - condition: state
+        entity_id: binary_sensor.xiaomi_cn_2019475279_70m2_usb_insert_state_p_9_6
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.pet_fountain_battery_low_warned
+      - action: script.notify_dispatch
+        data:
+          level: p2_maintenance
+          tag: "pet_fountain_battery_low"
+          title: "🔋 Низкий заряд умной поилки ({{ states('sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1') }}%)"
+          message: >-
+            Аккумулятор умной поилки на кухне разряжен до {{ states('sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1') }}% — пора поставить на зарядку (USB-C, 5В/2А).
+
+  # 6. Сброс предупреждения о заряде после подзарядки (> 30%)
+  - id: "Умная поилка — аккумулятор заряжен"
+    alias: pet_fountain_battery_low_clear
+    description: >-
+      Сбрасывает флаг низкого заряда после зарядки аккумулятора выше 30%.
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1
+        above: 30
+        for:
+          minutes: 2
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_battery_low_warned
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.xiaomi_cn_2019475279_70m2_low_battery_p_9_5
+        state: "off"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.pet_fountain_battery_low_warned
+      - action: script.notify_clear
+        data:
+          tag: "pet_fountain_battery_low"
+          clear_mobile: true
+
+  # 7. Ресурс фильтра заканчивается (<= 10%)
+  - id: "Умная поилка — заканчивается ресурс фильтра"
+    alias: pet_fountain_filter_low_warning
+    description: >-
+      Отправляет однократное напоминание при снижении ресурса фильтра поилки до 10% и ниже.
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1
+        below: 11
+        for:
+          minutes: 2
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ has_value('sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1')
+             and (states('sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1') | int(100)) > 0
+             and is_state('input_boolean.pet_fountain_filter_low_warned', 'off')
+             and is_state('input_boolean.pet_fountain_filter_empty_warned', 'off') }}
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.pet_fountain_filter_low_warned
+      - action: script.notify_dispatch
+        data:
+          level: p2_maintenance
+          tag: "pet_fountain_filter"
+          title: "🧼 Скоро замена фильтра умной поилки ({{ states('sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1') }}%)"
+          message: >-
+            Ресурс фильтра умной поилки на кухне снизился до {{ states('sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1') }}%
+            (осталось около {{ states('sensor.xiaomi_cn_2019475279_70m2_filter_left_time_p_3_2') }} дн.).
+            Фильтр: Xiaomi Smart Pet Fountain 2 Filter (MJCWYSJ02/03).
+
+  # 8. Ресурс фильтра исчерпан (0%)
+  - id: "Умная поилка — требуется замена фильтра"
+    alias: pet_fountain_filter_empty_alert
+    description: >-
+      Отправляет однократное уведомление при исчерпании ресурса фильтра поилки (0%).
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1
+        below: 1
+        for:
+          minutes: 2
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_filter_empty_warned
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id:
+            - input_boolean.pet_fountain_filter_low_warned
+            - input_boolean.pet_fountain_filter_empty_warned
+      - action: script.notify_dispatch
+        data:
+          level: p2_maintenance
+          tag: "pet_fountain_filter"
+          title: "🧼 Пора заменить фильтр умной поилки (0%)"
+          message: >-
+            Ресурс фильтра умной поилки на кухне исчерпан (0%).
+            Замените фильтр (Xiaomi Smart Pet Fountain 2 Filter) и сбросьте счётчик в HA или Xiaomi Home.
+
+  # 9. Сброс предупреждений о фильтре после замены (> 20%)
+  - id: "Умная поилка — фильтр заменён"
+    alias: pet_fountain_filter_reset_clear
+    description: >-
+      Сбрасывает флаги фильтра после установки нового элемента и сброса счётчика.
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.xiaomi_cn_2019475279_70m2_filter_life_level_p_3_1
+        above: 20
+        for:
+          minutes: 2
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.pet_fountain_filter_low_warned', 'on')
+             or is_state('input_boolean.pet_fountain_filter_empty_warned', 'on') }}
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id:
+            - input_boolean.pet_fountain_filter_low_warned
+            - input_boolean.pet_fountain_filter_empty_warned
+      - action: script.notify_clear
+        data:
+          tag: "pet_fountain_filter"
+          clear_mobile: true
+
+  # 10. Пропадание связи с поилкой (> 2 часов)
+  - id: "Умная поилка — потеряна связь"
+    alias: pet_fountain_offline_watchdog
+    description: >-
+      Уведомляет, если умная поилка недоступна в Home Assistant дольше 2 часов.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1
+        to: "unavailable"
+        for:
+          hours: 2
+    conditions:
+      - condition: state
+        entity_id: input_boolean.pet_fountain_offline_warned
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.pet_fountain_offline_warned
+      - action: script.notify_dispatch
+        data:
+          level: p2_maintenance
+          tag: "pet_fountain_offline"
+          title: "📡 Умная поилка не в сети более 2 часов"
+          message: >-
+            Поилка на кухне недоступна в Home Assistant. Проверьте заряд аккумулятора и подключение к Wi-Fi 2.4 ГГц.
+
+  # 11. Восстановление связи с поилкой
+  - id: "Умная поилка — связь восстановлена"
+    alias: pet_fountain_offline_clear
+    description: >-
+      Сбрасывает флаг офлайна при возврате поилки в сеть.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1
+        from: "unavailable"
+        for:
+          minutes: 2
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ has_value('sensor.xiaomi_cn_2019475279_70m2_battery_level_p_5_1')
+             and is_state('input_boolean.pet_fountain_offline_warned', 'on') }}
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.pet_fountain_offline_warned
+      - action: script.notify_clear
+        data:
+          tag: "pet_fountain_offline"
+          clear_mobile: true
