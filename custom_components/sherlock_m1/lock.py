@@ -28,7 +28,7 @@ class SherlockM1LockEntity(LockEntity, RestoreEntity):
 
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_assumed_state = False
+    _attr_assumed_state = True
 
     def __init__(self, coordinator: SherlockM1Coordinator) -> None:
         """Initialize the lock entity."""

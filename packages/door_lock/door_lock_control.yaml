@@ -1,5 +1,5 @@
 # package: door_lock_control
-# Version: 1.0.5
+# Version: 1.0.6
 # Last Updated: 2026-12-01
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
 #          Bluetooth-прокси WT32-ETH01, открытие с Bluetooth-кнопки iTag и двухэтапное
@@ -335,6 +335,64 @@ script:
           entity_id: input_text.door_lock_stationary_ble_ignore
         data:
           value: "{{ new_ignore[:255] }}"
+
+  door_lock_close:
+    alias: "Закрыть замок"
+    description: >
+      Прямое закрытие замка Xiaomi Sherlock M1 с одного нажатия (для плитки быстрых настроек
+      Android независимо от последнего статуса в HA, с защитой на 14–18 с BLE-цикла).
+    icon: mdi:lock
+    mode: single
+    max_exceeded: silent
+    sequence:
+      - condition: template
+        alias: "Замок сейчас не занят другой BLE-командой"
+        value_template: >
+          {{ states('lock.sherlock_m1') not in ['unlocking', 'locking', 'unavailable'] }}
+      - action: lock.lock
+        continue_on_error: true
+        target:
+          entity_id: lock.sherlock_m1
+      - delay: "00:00:04"
+
+  door_lock_open:
+    alias: "Открыть замок"
+    description: >
+      Прямое открытие замка Xiaomi Sherlock M1 с одного нажатия (для плитки быстрых настроек
+      Android независимо от последнего статуса в HA, с защитой на 14–18 с BLE-цикла и снятием взвода).
+    icon: mdi:lock-open-variant
+    mode: single
+    max_exceeded: silent
+    sequence:
+      - condition: template
+        alias: "Замок сейчас не занят другой BLE-командой"
+        value_template: >
+          {{ states('lock.sherlock_m1') not in ['unlocking', 'locking', 'unavailable'] }}
+      - repeat:
+          for_each:
+            - "zap"
+            - "masy"
+            - "eva"
+          sequence:
+            - if:
+                - condition: template
+                  value_template: >
+                    {{ is_state('input_boolean.door_lock_' ~ repeat.item ~ '_armed', 'on')
+                       and (is_state('binary_sensor.door_lock_' ~ repeat.item ~ '_away', 'off')
+                            or is_state('sensor.door_lock_approaching_member', repeat.item)) }}
+              then:
+                - action: input_boolean.turn_off
+                  target:
+                    entity_id: "input_boolean.door_lock_{{ repeat.item }}_armed"
+                - action: script.door_lock_refresh_stationary_ble_ignore
+                  data:
+                    ble_list_entity: "input_text.door_lock_{{ repeat.item }}_ble_sensors"
+                    mode_op: "remove"
+      - action: lock.unlock
+        continue_on_error: true
+        target:
+          entity_id: lock.sherlock_m1
+      - delay: "00:00:04"
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  AUTOMATIONS (id на русском для UI, alias на английском для entity_id)

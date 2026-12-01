@@ -46,6 +46,8 @@
 | `input_text.door_lock_<member>_ble_sensors` | `input_text` | Список сенсоров дистанции (`м`) или RSSI (`dBm`) телефонов и часов через запятую |
 | `binary_sensor.door_lock_<member>_away` | `binary_sensor` | Расчётный статус отсутствия дома (`zap`, `masy`, `eva`) |
 | `sensor.door_lock_approaching_member` | `sensor` | Имя подходящего к двери взведённого участника (`none` / `zap` / `masy` / `eva`) |
+| `script.door_lock_close` | `script` | Прямое закрытие замка с 1 нажатия (плитка «Закрыть замок» в шторке Android) |
+| `script.door_lock_open` | `script` | Прямое открытие замка с 1 нажатия (плитка «Открыть замок» в шторке Android) |
 
 ---
 
@@ -61,6 +63,7 @@
 4. После установки замка и `WT32-ETH01` на входную дверь включить `input_boolean.door_lock_auto_unlock_enabled` (и по желанию `input_boolean.door_lock_require_exterior_person`).
 
 ## Version
+- **1.0.6** (`2026-12-01`) — добавлены раздельные скрипты `script.door_lock_close` («Закрыть замок») и `script.door_lock_open` («Открыть замок») с блокировкой на время BLE-цикла для двух отдельных плиток быстрых настроек Android (чтобы ручное открытие сенсорным слайдером или ключом не мешало закрытию с одного нажатия), а также включён `assumed_state = True` в `custom_components/sherlock_m1/lock.py`.
 - **1.0.5** (`2026-12-01`) — подключён смартфон `eva` (`Samsung Galaxy A35 5G SM-A356E`) в Home Assistant Companion (`2026.11.1 full`), `Bermuda BLE` (`sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance`, режим `balanced` / `high`, сняты фоновые ограничения One UI 7.0 / Doze / App Hibernation) и двухэтапный контур автооткрытия `door_lock` для всех 3 членов семьи (`zap`, `masy`, `eva`).
 - **1.0.4** (`2026-12-01`) — подключён смартфон `masy` (`Samsung Galaxy A56 SM-A566B`) в `Bermuda BLE` (`sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance`, режим `balanced` / `high`, сняты фоновые ограничения One UI / Doze / App Hibernation), исправлено разделение `device_trackers` между `person.zap` и `person.masy`, добавлен тихий автозапуск BLE-передатчика для `masy` при уходе и входе в домашнюю GPS-зону.
 - **1.0.3** (`2026-12-01`) — Bluetooth-кнопка iTag (`WT32-ETH01`) отвязана от `ack_reminders` и переведена на открытие замка `lock.sherlock_m1` (`automation.door_lock_ble_button_unlock`) с блокировкой повторных нажатий на время `~14–18 с` BLE-сессии и поворота мотора, `4 с` выдержкой закрытия GATT и синхронизацией со взводом автооткрытия.
