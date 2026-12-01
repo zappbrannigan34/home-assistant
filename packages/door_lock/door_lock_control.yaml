@@ -1,5 +1,5 @@
 # package: door_lock_control
-# Version: 1.0.6
+# Version: 1.0.7
 # Last Updated: 2026-12-01
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
 #          Bluetooth-прокси WT32-ETH01, открытие с Bluetooth-кнопки iTag и двухэтапное
@@ -623,15 +623,18 @@ automation:
   - id: "Замок двери: открытие с Bluetooth-кнопки iTag"
     alias: door_lock_ble_button_unlock
     description: >
-      Открывает замок Xiaomi Sherlock M1 при нажатии Bluetooth-кнопки iTag (WT32-ETH01)
-      с учётом 14–18 с времени BLE-рукопожатия и поворота мотора: режим single + silent
-      и проверка состояния unlocking/locking игнорируют повторные нажатия во время цикла
-      и в течение 10 с после открытия, исключая очередь команд и повторный прокрут мотора.
+      Открывает замок Xiaomi Sherlock M1 при нажатии Bluetooth-кнопки iTag как в комнате
+      через Bluetooth-мост ZAPPC (MQTT/event), так и у двери через WT32-ETH01, с учётом
+      14–18 с времени BLE-рукопожатия и поворота мотора (mode: single + silent).
     mode: single
     max_exceeded: silent
     trigger:
+      - platform: mqtt
+        topic: "homeassistant/ack_reminders/ble_button"
       - platform: state
-        entity_id: event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie
+        entity_id:
+          - event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie
+          - event.itag_ff0622300437_button
         not_from:
           - "unavailable"
         not_to:
@@ -639,11 +642,15 @@ automation:
           - "unknown"
     condition:
       - condition: template
-        alias: "Свежее физическое нажатие (защита от восстановления старого таймштампа при старте HA)"
+        alias: "Реальное нажатие (MQTT single/double или свежее событие event < 15 с)"
         value_template: >
-          {{ trigger.to_state is not none
-             and (trigger.from_state is none or trigger.to_state.state != trigger.from_state.state)
-             and ((as_timestamp(now()) - as_timestamp(trigger.to_state.state, 0)) | abs < 15) }}
+          {% if trigger.platform == 'mqtt' %}
+            {{ (trigger.payload | default('', true) | string | lower | trim) in ['single', 'double'] }}
+          {% else %}
+            {{ trigger.to_state is not none
+               and (trigger.from_state is none or trigger.to_state.state != trigger.from_state.state)
+               and ((as_timestamp(now()) - as_timestamp(trigger.to_state.state, 0)) | abs < 15) }}
+          {% endif %}
       - condition: template
         alias: "Замок сейчас не выполняет BLE-команду открытия или закрытия"
         value_template: >
