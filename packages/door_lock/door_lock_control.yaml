@@ -1,5 +1,5 @@
 # package: door_lock_control
-# Version: 1.0.4
+# Version: 1.0.5
 # Last Updated: 2026-12-01
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
 #          Bluetooth-прокси WT32-ETH01, открытие с Bluetooth-кнопки iTag и двухэтапное
@@ -150,6 +150,7 @@ template:
           - person.eva
           - device_tracker.zapphone_2
           - device_tracker.masy_2
+          - device_tracker.eva
           - input_text.door_lock_zap_away_trackers
           - input_text.door_lock_masy_away_trackers
           - input_text.door_lock_eva_away_trackers
@@ -400,6 +401,18 @@ automation:
                     command: "turn_on"
                     ttl: 0
                     priority: "high"
+          - conditions:
+              - condition: template
+                value_template: "{{ trigger.id == 'eva' }}"
+            sequence:
+              - action: notify.mobile_app_eva
+                continue_on_error: true
+                data:
+                  message: "command_ble_transmitter"
+                  data:
+                    command: "turn_on"
+                    ttl: 0
+                    priority: "high"
 
   - id: "Замок двери: тихий запуск BLE-маяка при входе во двор"
     alias: door_lock_wake_ble_on_geofence_entry
@@ -416,9 +429,13 @@ automation:
         entity_id: binary_sensor.door_lock_masy_away
         to: "off"
         id: masy
+      - platform: state
+        entity_id: binary_sensor.door_lock_eva_away
+        to: "off"
+        id: eva
     variables:
       arm_boolean: "input_boolean.door_lock_{{ trigger.id }}_armed"
-      notify_service: "notify.mobile_app_{{ 'zapphone' if trigger.id == 'zap' else 'masy' }}"
+      notify_service: "notify.mobile_app_{{ 'zapphone' if trigger.id == 'zap' else trigger.id }}"
     condition:
       - condition: state
         entity_id: input_boolean.door_lock_auto_unlock_enabled
