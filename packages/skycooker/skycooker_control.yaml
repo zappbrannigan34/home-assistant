@@ -1,0 +1,311 @@
+# package: skycooker_control
+# Version: 1.0.0
+# Last Updated: 2026-12-02
+# Purpose: Уведомления в Telegram (через packages/notifications), скрипты запуска/остановки
+#          и проброс мультиварки Redmond SkyCooker RMC-M92S (CE:5D:75:2D:54:91) в Умный дом Яндекса.
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  YANDEX SMART HOME (slow: true исключает 3-секундный таймаут Алисы на BLE)
+# ──────────────────────────────────────────────────────────────────────────────
+
+yandex_smart_home:
+  entity_config:
+    switch.skycooker_rmc_m92s_auto_warm:
+      name: Мультиварка
+      room: Кухня
+      type: devices.types.cooking.multicooker
+      slow: true
+      state_template: >
+        {{ 'on' if is_state('binary_sensor.skycooker_rmc_m92s_cooking_active', 'on') else 'off' }}
+      turn_on:
+        action: script.skycooker_start_cooking
+      turn_off:
+        action: script.skycooker_stop_cooking
+      properties:
+        - type: temperature
+          entity: sensor.skycooker_rmc_m92s_temperature
+      custom_toggles:
+        keep_warm:
+          state_entity_id: switch.skycooker_rmc_m92s_auto_warm
+          turn_on:
+            action: switch.turn_on
+            target:
+              entity_id: switch.skycooker_rmc_m92s_auto_warm
+          turn_off:
+            action: switch.turn_off
+            target:
+              entity_id: switch.skycooker_rmc_m92s_auto_warm
+      modes:
+        program:
+          multicooker: "Мультиповар"
+          milk_porridge: "Молочная каша"
+          stewing: "Тушение"
+          frying: "Жарка"
+          soup: "Суп"
+          steam: "На пару"
+          pasta: "Паста/Макароны"
+          slow_cook: "Томление"
+          boiling: "Варка"
+          baking: "Выпечка"
+          cereals: "Рис/Крупы"
+          pilaf: "Плов"
+          yogurt: "Йогурт"
+          pizza: "Пицца"
+          bread: "Хлеб"
+          dessert: "Десерты"
+          express: "Экспресс"
+          heat: "Подогрев"
+      custom_modes:
+        program:
+          state_entity_id: select.skycooker_rmc_m92s_program
+          set_mode:
+            action: select.select_option
+            target:
+              entity_id: select.skycooker_rmc_m92s_program
+            data:
+              option: "{{ mode }}"
+      custom_ranges:
+        temperature:
+          state_entity_id: select.skycooker_rmc_m92s_temperature
+          set_value:
+            action: select.select_option
+            target:
+              entity_id: select.skycooker_rmc_m92s_temperature
+            data:
+              option: "{{ value | int }}"
+          range:
+            min: 40
+            max: 200
+            precision: 5
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  INPUT BOOLEANS (флаги отправленных уведомлений)
+#  ВАЖНО: без initial:, чтобы HA восстанавливал состояние из .storage после рестарта
+# ──────────────────────────────────────────────────────────────────────────────
+
+input_boolean:
+  skycooker_error_warned:
+    name: "SkyCooker Error Warned"
+    icon: mdi:alert-circle-outline
+
+  skycooker_offline_warned:
+    name: "SkyCooker Offline Warned"
+    icon: mdi:bluetooth-off
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  SCRIPTS (управление мультиваркой из Алисы и автоматизаций)
+# ──────────────────────────────────────────────────────────────────────────────
+
+script:
+  skycooker_start_cooking:
+    alias: "SkyCooker Start Cooking"
+    description: >-
+      Запускает выбранную программу мультиварки RMC-M92S (если выбрано «Режим ожидания»,
+      переключает на «Подогрев» и запускает).
+    mode: single
+    sequence:
+      - if:
+          - condition: state
+            entity_id: select.skycooker_rmc_m92s_program
+            state: "Режим ожидания"
+        then:
+          - action: select.select_option
+            target:
+              entity_id: select.skycooker_rmc_m92s_program
+            data:
+              option: "Подогрев"
+          - delay:
+              seconds: 1
+      - action: button.press
+        target:
+          entity_id: button.skycooker_rmc_m92s_start
+
+  skycooker_stop_cooking:
+    alias: "SkyCooker Stop Cooking"
+    description: >-
+      Останавливает текущую программу или подогрев мультиварки RMC-M92S.
+    mode: single
+    sequence:
+      - action: button.press
+        target:
+          entity_id: button.skycooker_rmc_m92s_stop
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  AUTOMATIONS (маршрутизация уведомлений через общий пакет notifications)
+# ──────────────────────────────────────────────────────────────────────────────
+
+automation:
+  # 1. Завершение приготовления (переход cooking_active on -> off без ошибки)
+  - id: "Мультиварка — готовка завершена"
+    alias: skycooker_cooking_finished
+    description: >-
+      Отправляет уведомление в Telegram, когда мультиварка Redmond RMC-M92S
+      завершает активную готовку (переходит в «Автоподогрев» или «Выключена»).
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.skycooker_rmc_m92s_cooking_active
+        from: "on"
+        to: "off"
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ has_value('sensor.skycooker_rmc_m92s_status')
+             and states('sensor.skycooker_rmc_m92s_status') not in ['Ошибка', 'Остановка (потеря питания)']
+             and (states('sensor.skycooker_rmc_m92s_error_code') | int(0)) == 0 }}
+    actions:
+      - action: script.notify_dispatch
+        data:
+          level: p3_info
+          tag: "skycooker_finished"
+          title: "🍲 Мультиварка завершила готовку"
+          message: >-
+            Программа: {{ states('sensor.skycooker_rmc_m92s_current_program') }}.
+            Текущий статус: {{ states('sensor.skycooker_rmc_m92s_status') }},
+            температура: {{ states('sensor.skycooker_rmc_m92s_temperature') }} °C.
+
+  # 2. Ожидание загрузки продуктов (например, «Паста/Макароны» после закипания)
+  - id: "Мультиварка — ожидание загрузки продуктов"
+    alias: skycooker_wait_product_alert
+    description: >-
+      Уведомляет в Telegram, когда мультиварка переходит в режим ожидания загрузки продуктов.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.skycooker_rmc_m92s_status
+        to: "Ожидание загрузки продуктов"
+    actions:
+      - action: script.notify_dispatch
+        data:
+          level: p3_info
+          tag: "skycooker_wait_product"
+          title: "🍝 Мультиварка ждёт продукты"
+          message: >-
+            Вода закипела (программа «{{ states('sensor.skycooker_rmc_m92s_current_program') }}»,
+            {{ states('sensor.skycooker_rmc_m92s_temperature') }} °C) — можно загружать продукты.
+
+  # 3. Ошибка мультиварки или потеря питания во время программы
+  - id: "Мультиварка — ошибка работы"
+    alias: skycooker_error_alert
+    description: >-
+      Отправляет срочное уведомление при коде ошибки > 0 или статусе ошибки / потери питания.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.skycooker_rmc_m92s_status
+        to:
+          - "Ошибка"
+          - "Остановка (потеря питания)"
+      - trigger: numeric_state
+        entity_id: sensor.skycooker_rmc_m92s_error_code
+        above: 0
+        for:
+          seconds: 30
+    conditions:
+      - condition: state
+        entity_id: input_boolean.skycooker_error_warned
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.skycooker_error_warned
+      - action: script.notify_dispatch
+        data:
+          level: p1_urgent
+          tag: "skycooker_error"
+          title: "⚠️ Ошибка мультиварки Redmond (Кухня)"
+          message: >-
+            Статус: {{ states('sensor.skycooker_rmc_m92s_status') }},
+            код ошибки: {{ states('sensor.skycooker_rmc_m92s_error_code') }},
+            программа: {{ states('sensor.skycooker_rmc_m92s_current_program') }}.
+            Проверьте мультиварку на кухне.
+
+  # 4. Сброс флага ошибки после возврата в штатное состояние
+  - id: "Мультиварка — ошибка сброшена"
+    alias: skycooker_error_clear
+    description: >-
+      Сбрасывает флаг ошибки и очищает уведомление после восстановления нормального статуса.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.skycooker_rmc_m92s_error_code
+        to: "0"
+        for:
+          minutes: 1
+      - trigger: state
+        entity_id: sensor.skycooker_rmc_m92s_status
+        from:
+          - "Ошибка"
+          - "Остановка (потеря питания)"
+        for:
+          minutes: 1
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.skycooker_error_warned', 'on')
+             and has_value('sensor.skycooker_rmc_m92s_status')
+             and states('sensor.skycooker_rmc_m92s_status') not in ['Ошибка', 'Остановка (потеря питания)']
+             and (states('sensor.skycooker_rmc_m92s_error_code') | int(0)) == 0 }}
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.skycooker_error_warned
+      - action: script.notify_clear
+        data:
+          tag: "skycooker_error"
+          clear_mobile: true
+
+  # 5. Пропадание BLE-связи с мультиваркой (> 2 часов)
+  - id: "Мультиварка — потеряна BLE-связь"
+    alias: skycooker_offline_watchdog
+    description: >-
+      Тихое уведомление, если мультиварка недоступна по Bluetooth более 2 часов.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.skycooker_rmc_m92s_status
+        to: "unavailable"
+        for:
+          hours: 2
+    conditions:
+      - condition: state
+        entity_id: input_boolean.skycooker_offline_warned
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.skycooker_offline_warned
+      - action: script.notify_dispatch
+        data:
+          level: p2_maintenance
+          tag: "skycooker_offline"
+          title: "📡 Мультиварка Redmond не в сети более 2 часов"
+          message: >-
+            Мультиварка RMC-M92S на кухне недоступна в Home Assistant через WT32-ETH01 Bluetooth Proxy.
+            Проверьте, включена ли она в розетку и стабилен ли BLE-мост.
+
+  # 6. Восстановление BLE-связи с мультиваркой
+  - id: "Мультиварка — BLE-связь восстановлена"
+    alias: skycooker_offline_clear
+    description: >-
+      Сбрасывает флаг офлайна после возврата мультиварки на связь.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.skycooker_rmc_m92s_status
+        from: "unavailable"
+        for:
+          minutes: 2
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ has_value('sensor.skycooker_rmc_m92s_status')
+             and is_state('input_boolean.skycooker_offline_warned', 'on') }}
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.skycooker_offline_warned
+      - action: script.notify_clear
+        data:
+          tag: "skycooker_offline"
+          clear_mobile: true

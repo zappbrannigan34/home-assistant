@@ -1,0 +1,63 @@
+title: Мультиварка
+views:
+  - title: SkyCooker RMC-M92S
+    path: skycooker
+    icon: mdi:pot-steam
+    cards:
+      - type: custom:skycooker-ha-card
+        name: Мультиварка Redmond RMC-M92S
+        icon: mdi:pot-steam
+        language: ru
+        new_design: true
+        mode_entity: select.skycooker_rmc_m92s_program
+        additional_mode_entity: select.skycooker_rmc_m92s_subprogram
+        cooking_time_hours_entity: select.skycooker_rmc_m92s_cooking_time_hours
+        cooking_time_minutes_entity: select.skycooker_rmc_m92s_cooking_time_minutes
+        delayed_start_hours_entity: select.skycooker_rmc_m92s_delayed_start_hours
+        delayed_start_minutes_entity: select.skycooker_rmc_m92s_delayed_start_minutes
+        auto_warm_entity: switch.skycooker_rmc_m92s_auto_warm
+        start_entity: button.skycooker_rmc_m92s_start
+        stop_entity: button.skycooker_rmc_m92s_stop
+        start_delayed_entity: button.skycooker_rmc_m92s_start_delayed
+        temperature_entity: sensor.skycooker_rmc_m92s_temperature
+        cooking_temperature_entity: select.skycooker_rmc_m92s_temperature
+        remaining_time_entity: sensor.skycooker_rmc_m92s_remaining_time
+        cooking_time_entity: sensor.skycooker_rmc_m92s_cooking_time
+        status_entity: sensor.skycooker_rmc_m92s_status
+        success_rate_entity: sensor.skycooker_rmc_m92s_success_rate
+        error_code_entity: sensor.skycooker_rmc_m92s_error_code
+        sound_enabled_entity: sensor.skycooker_rmc_m92s_sound_enabled
+        current_mode_entity: sensor.skycooker_rmc_m92s_current_program
+        current_additional_mode_entity: sensor.skycooker_rmc_m92s_subprogram
+        auto_warm_time_entity: sensor.skycooker_rmc_m92s_auto_warm_time
+        delayed_launch_time_entity: sensor.skycooker_rmc_m92s_delayed_launch_time
+
+      - type: entities
+        title: Состояние и диагностика
+        show_header_toggle: false
+        entities:
+          - entity: sensor.skycooker_rmc_m92s_status
+            name: Статус
+          - entity: sensor.skycooker_rmc_m92s_current_program
+            name: Текущая программа
+          - entity: sensor.skycooker_rmc_m92s_temperature
+            name: Температура в чаше
+          - entity: sensor.skycooker_rmc_m92s_remaining_time
+            name: Оставшееся время
+          - entity: sensor.skycooker_rmc_m92s_auto_warm_time
+            name: Время автоподогрева
+          - entity: sensor.skycooker_rmc_m92s_success_rate
+            name: Качество BLE-связи
+          - entity: sensor.skycooker_rmc_m92s_error_code
+            name: Код ошибки
+
+      - type: history-graph
+        title: Температура и статус за 24 часа
+        hours_to_show: 24
+        entities:
+          - entity: sensor.skycooker_rmc_m92s_temperature
+            name: Температура
+          - entity: binary_sensor.skycooker_rmc_m92s_cooking_active
+            name: Готовка
+          - entity: binary_sensor.skycooker_rmc_m92s_auto_warm_active
+            name: Автоподогрев
