@@ -1,172 +1,18 @@
 # package: skycooker_cabbage_recipe
-# Version: 1.0.0
+# Version: 1.2.0
 # Last Updated: 2026-12-02
-# Purpose: Пошаговый сценарий приготовления тушёной капусты с луком, чесноком и сосисками
-#          в мультиварке Redmond SkyCooker RMC-M92S с подсказками в Telegram и на Станцию Мини кухня.
+# Purpose: Простой сценарий тушёной капусты с сосисками для Redmond RMC-M92S
+#          в стиле книги рецептов Redmond — без лишних подходов к мультиварке.
 
 script:
-  # Внутренний помощник: отправляет шаг рецепта в Telegram и озвучивает на кухне (кроме тихих часов)
-  skycooker_cabbage_notify:
-    alias: "SkyCooker Cabbage Recipe Notify"
+  # Основной режим «всё сразу»: Тушение 50 мин, 100 °C, автоподогрев вкл
+  skycooker_cabbage_one_pot:
+    alias: "SkyCooker Cabbage One-Pot Stew"
     description: >-
-      Отправляет пошаговую подсказку рецепта в Telegram через script.notify_dispatch
-      и озвучивает короткий текст на Яндекс.Станции Мини на кухне (если не тихие часы).
-    mode: queued
-    max: 10
-    fields:
-      title:
-        description: "Заголовок уведомления в Telegram"
-        required: true
-      message:
-        description: "Подробный текст шага для Telegram"
-        required: true
-      tts:
-        description: "Короткий текст для озвучивания на кухне"
-        default: ""
-    sequence:
-      - action: script.notify_dispatch
-        continue_on_error: true
-        data:
-          level: p3_info
-          tag: "skycooker_cabbage_step"
-          title: "{{ title }}"
-          message: "{{ message }}"
-      - if:
-          - condition: template
-            value_template: >-
-              {{ (tts | default('', true) | string | trim) != ''
-                 and is_state('binary_sensor.notifications_quiet_time', 'off')
-                 and states('media_player.yandex_station_m10m1z500jwy0g') not in ['unavailable', 'unknown', 'none', ''] }}
-        then:
-          - action: media_player.play_media
-            continue_on_error: true
-            target:
-              entity_id: media_player.yandex_station_m10m1z500jwy0g
-            data:
-              media_content_id: "{{ tts | trim }}"
-              media_content_type: text
-
-  # Безопасная предустановка Этапа 1 без включения нагрева
-  skycooker_cabbage_preset_stage1:
-    alias: "SkyCooker Cabbage Preset Stage 1"
-    description: >-
-      Безопасно выставляет параметры Этапа 1 (Жарка, 170 °C, 18 мин, автоподогрев выкл)
-      на мультиварке RMC-M92S БЕЗ включения нагрева.
+      Запускает программу «Тушение» на 50 минут (100 °C, автоподогрев вкл) для тушёной капусты
+      с сосисками — все ингредиенты закладываются сразу, без промежуточных подходов.
     mode: single
     sequence:
-      - action: skycooker.set_program
-        data:
-          entity_id: select.skycooker_rmc_m92s_program
-          program_name: "Жарка"
-          temperature: 170
-          main_hours: 0
-          main_minutes: 18
-          auto_warm: false
-
-  # Этап 1: Жарка 18 минут (крышка открыта) — сосиски -> лук и морковь -> капуста
-  skycooker_cabbage_stage1_fry:
-    alias: "SkyCooker Cabbage Stage 1 Fry"
-    description: >-
-      Запускает Этап 1 рецепта тушёной капусты (Жарка 18 мин, 170 °C, автоподогрев выкл,
-      крышка открыта) и ведёт по таймерам: 5 мин сосиски, 4 мин лук, 3 мин морковь, 6 мин капуста.
-    mode: restart
-    sequence:
-      # Останавливаем таймеры Этапа 2/выпаривания, если были активны
-      - action: script.turn_off
-        target:
-          entity_id:
-            - script.skycooker_cabbage_stage2_stew
-            - script.skycooker_cabbage_evaporate
-      - if:
-          - condition: template
-            value_template: >-
-              {{ is_state('binary_sensor.skycooker_rmc_m92s_cooking_active', 'on')
-                 or is_state('binary_sensor.skycooker_rmc_m92s_auto_warm_active', 'on') }}
-        then:
-          - action: skycooker.stop_cooking
-            data:
-              entity_id: select.skycooker_rmc_m92s_program
-          - delay:
-              seconds: 2
-      - action: skycooker.set_program
-        data:
-          entity_id: select.skycooker_rmc_m92s_program
-          program_name: "Жарка"
-          temperature: 170
-          main_hours: 0
-          main_minutes: 18
-          auto_warm: false
-      - delay:
-          seconds: 2
-      - action: skycooker.start_cooking
-        data:
-          entity_id: select.skycooker_rmc_m92s_program
-          auto_warm: false
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🍳 Капуста — Этап 1: Жарка (18 мин)"
-          message: >-
-            Крышка ОТКРЫТА. Налей 1 ст. л. растительного масла, через 1–2 мин закинь нарезанные сосиски.
-            Через 5 минут напомню вынуть сосиски и добавить лук.
-          tts: "Этап один запущен: жарка восемнадцать минут, крышка открыта. Налей ложку масла и через минуту закидывай сосиски."
-
-      # Отметка 5 мин: вынуть сосиски, добавить масло и лук
-      - delay:
-          minutes: 5
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🧅 Капуста — 5 мин: убери сосиски и добавь лук"
-          message: >-
-            Вытащи румяные сосиски на тарелку. Добавь в чашу 2 ст. л. растительного и ~25 г сливочного масла,
-            выложи лук и обжаривай 4 минуты.
-          tts: "Прошло пять минут. Убери сосиски на тарелку, добавь растительное и сливочное масло и закинь лук."
-
-      # Отметка 9 мин: добавить морковь
-      - delay:
-          minutes: 4
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🥕 Капуста — 9 мин: добавь морковь"
-          message: "Закинь тёртую морковь к луку и обжаривай ещё 3 минуты, помешивая."
-          tts: "Добавь морковь к луку и обжаривай три минуты."
-
-      # Отметка 12 мин: заложить капусту
-      - delay:
-          minutes: 3
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🥬 Капуста — 12 мин: закидывай капусту"
-          message: >-
-            Выложи всю нашинкованную капусту и обжаривай 6 минут с ОТКРЫТОЙ крышкой, помешивая,
-            чтобы она осела и ушёл сырой запах.
-          tts: "Пора закидывать капусту. Обжаривай шесть минут с открытой крышкой, помешивая."
-
-      # Отметка 18 мин: финал жарки, переход к Этапу 2
-      - delay:
-          minutes: 6
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "✅ Капуста — Этап 1 готов! Переходим к тушению"
-          message: >-
-            Размешай 2 ст. л. томатной пасты + 1 ч. л. сахара + 1 ч. л. копчёной паприки + 1 ч. л. соли
-            в 80–100 мл горячей воды. Залей в чашу, добавь лавровый лист, перемешай, закрой крышку
-            и нажми «Этап 2: Тушение (40 мин)».
-          tts: "Жарка завершена! Залей томатную пасту со специями и девяносто миллилитров горячей воды, положи лавровый лист, закрой крышку и запускай второй этап — тушение."
-
-  # Этап 2: Тушение 40 минут (крышка закрыта, автоподогрев вкл) + 10 мин настаивания
-  skycooker_cabbage_stage2_stew:
-    alias: "SkyCooker Cabbage Stage 2 Stew"
-    description: >-
-      Запускает Этап 2 рецепта тушёной капусты (Тушение 40 мин, 100 °C, автоподогрев вкл,
-      крышка закрыта) с напоминаниями на 20-й минуте (помешать), на 34-й минуте (вернуть сосиски
-      и добавить чеснок) и после 10 минут настаивания на автоподогреве.
-    mode: restart
-    sequence:
-      - action: script.turn_off
-        target:
-          entity_id:
-            - script.skycooker_cabbage_stage1_fry
-            - script.skycooker_cabbage_evaporate
       - if:
           - condition: template
             value_template: >-
@@ -184,7 +30,7 @@ script:
           program_name: "Тушение"
           temperature: 100
           main_hours: 0
-          main_minutes: 40
+          main_minutes: 50
           auto_warm: true
       - delay:
           seconds: 2
@@ -192,72 +38,15 @@ script:
         data:
           entity_id: select.skycooker_rmc_m92s_program
           auto_warm: true
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🍲 Капуста — Этап 2: Тушение (40 мин)"
-          message: >-
-            Крышка ЗАКРЫТА, автоподогрев включён. Через 20 минут напомню перемешать и проверить воду,
-            а за 6 минут до конца — вернуть сосиски и добавить чеснок.
-          tts: "Второй этап запущен: тушение сорок минут, автоподогрев включён. Напомню через двадцать минут перемешать."
 
-      # Отметка 20 мин: середина тушения
-      - delay:
-          minutes: 20
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🥄 Капуста — середина тушения (осталось 20 мин)"
-          message: >-
-            Открой крышку, перемешай капусту и проверь жидкость на дне.
-            Если суховато — подлей 2–3 ст. л. кипятка и закрой крышку.
-          tts: "Прошло двадцать минут тушения. Перемешай капусту и проверь, хватает ли жидкости на дне."
-
-      # Отметка 34 мин (за 6 мин до финала): вернуть сосиски и добавить чеснок
-      - delay:
-          minutes: 14
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🧄 Капуста — осталось 6 минут! Сосиски и чеснок"
-          message: >-
-            Верни обжаренные сосиски в чашу, добавь измельчённый чеснок (3–4 зубчика), чёрный перец
-            и попробуй на соль. По желанию влей 1 ч. л. яблочного уксуса или пару капель лимона.
-            Перемешай и закрой крышку до сигнала.
-          tts: "Осталось шесть минут! Верни обжаренные сосиски, добавь чеснок, чёрный перец, перемешай и закрой крышку."
-
-      # Отметка 40 мин: завершение тушения, переход на автоподогрев
-      - delay:
-          minutes: 6
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "⏳ Капуста потушилась — настаиваем 10 минут"
-          message: >-
-            Убери лавровый лист и оставь на автоподогреве ещё на 10 минут.
-            Если показалось чуть многовато жидкости — нажми кнопку «Выпарить влагу (Жарка 4 мин)».
-          tts: "Тушение завершено! Вытащи лавровый лист и дай капусте настояться десять минут на подогреве."
-
-      # Отметка 50 мин: готово к подаче
-      - delay:
-          minutes: 10
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🍽️ Тушёная капуста с сосисками готова!"
-          message: >-
-            Капуста настоялась. Можно выключать автоподогрев, посыпать свежим укропом
-            и подавать со сметаной. Приятного аппетита!
-          tts: "Капуста настоялась и полностью готова! Можно выключать подогрев и подавать к столу. Приятного аппетита!"
-
-  # Опциональный шаг: быстро выпарить лишнюю влагу в конце (Жарка 4 мин, крышка открыта)
-  skycooker_cabbage_evaporate:
-    alias: "SkyCooker Cabbage Evaporate Liquid"
+  # Опционально: быстрая общая обжарка лука, моркови и сосисок (Жарка 10 мин, крышка открыта)
+  skycooker_cabbage_quick_fry:
+    alias: "SkyCooker Cabbage Quick Fry"
     description: >-
-      Запускает короткую программу Жарка на 4 минуты (170 °C, автоподогрев выкл) с открытой крышкой,
-      чтобы быстро выпарить лишнюю влагу в конце тушения.
-    mode: restart
+      Опциональная 10-минутная обжарка лука, моркови и сосисок вместе (Жарка, 170 °C,
+      автоподогрев выкл, крышка открыта) перед основным тушением.
+    mode: single
     sequence:
-      - action: script.turn_off
-        target:
-          entity_id:
-            - script.skycooker_cabbage_stage1_fry
-            - script.skycooker_cabbage_stage2_stew
       - if:
           - condition: template
             value_template: >-
@@ -275,7 +64,7 @@ script:
           program_name: "Жарка"
           temperature: 170
           main_hours: 0
-          main_minutes: 4
+          main_minutes: 10
           auto_warm: false
       - delay:
           seconds: 2
@@ -283,55 +72,3 @@ script:
         data:
           entity_id: select.skycooker_rmc_m92s_program
           auto_warm: false
-      - action: script.skycooker_cabbage_notify
-        data:
-          title: "🔥 Капуста — выпаривание влаги (4 мин)"
-          message: "Крышка ОТКРЫТА. Помешивай 4 минуты до нужной консистенции."
-          tts: "Включена жарка на четыре минуты с открытой крышкой. Помешивай, пока лишняя влага не выпарится."
-
-  # Полная остановка мультиварки и всех таймеров рецепта
-  skycooker_cabbage_stop_all:
-    alias: "SkyCooker Cabbage Stop All"
-    description: >-
-      Отменяет все запущенные таймеры рецепта капусты и останавливает мультиварку RMC-M92S.
-    mode: single
-    sequence:
-      - action: script.turn_off
-        target:
-          entity_id:
-            - script.skycooker_cabbage_stage1_fry
-            - script.skycooker_cabbage_stage2_stew
-            - script.skycooker_cabbage_evaporate
-      - action: skycooker.stop_cooking
-        data:
-          entity_id: select.skycooker_rmc_m92s_program
-
-automation:
-  # Автоотмена таймеров рецепта, если пользователь нажал «Стоп» на карточке или вызвал stop_cooking
-  - id: "Мультиварка — отмена таймеров рецепта при остановке"
-    alias: skycooker_cabbage_cancel_timers_on_stop
-    description: >-
-      Отключает активные пошаговые таймеры рецепта капусты при нажатии кнопки «Стоп»
-      в Home Assistant или остановке мультиварки через Алису.
-    mode: single
-    triggers:
-      - trigger: state
-        entity_id: button.skycooker_rmc_m92s_stop
-      - trigger: event
-        event_type: call_service
-        event_data:
-          domain: skycooker
-          service: stop_cooking
-    conditions:
-      - condition: template
-        value_template: >-
-          {{ is_state('script.skycooker_cabbage_stage1_fry', 'on')
-             or is_state('script.skycooker_cabbage_stage2_stew', 'on')
-             or is_state('script.skycooker_cabbage_evaporate', 'on') }}
-    actions:
-      - action: script.turn_off
-        target:
-          entity_id:
-            - script.skycooker_cabbage_stage1_fry
-            - script.skycooker_cabbage_stage2_stew
-            - script.skycooker_cabbage_evaporate

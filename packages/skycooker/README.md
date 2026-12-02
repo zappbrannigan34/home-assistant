@@ -26,12 +26,8 @@
 | `automation.skycooker_wait_product_alert` | `automation` | Telegram-уведомление «Ожидание загрузки продуктов» |
 | `automation.skycooker_error_alert` / `_clear` | `automation` | Срочное уведомление об ошибке / потере питания и автоочистка |
 | `automation.skycooker_offline_watchdog` / `_clear` | `automation` | Сторож недоступности по BLE (`> 2 ч`) и автоочистка |
-| `script.skycooker_cabbage_preset_stage1` | `script` | Безопасная предустановка Этапа 1 рецепта капусты (`Жарка`, 18 мин, автоподогрев выкл) без старта |
-| `script.skycooker_cabbage_stage1_fry` | `script` | Этап 1 рецепта тушёной капусты (`Жарка`, 18 мин, крышка открыта) с пошаговыми подсказками в Telegram и на Станцию Мини (Кухня) |
-| `script.skycooker_cabbage_stage2_stew` | `script` | Этап 2 рецепта (`Тушение`, 40 мин, автоподогрев вкл) с напоминаниями на 20-й и 34-й минуте + 10 мин настаивания |
-| `script.skycooker_cabbage_evaporate` | `script` | Короткая «Жарка» 4 мин с открытой крышкой для выпаривания лишней влаги |
-| `script.skycooker_cabbage_stop_all` | `script` | Полная остановка мультиварки и активных таймеров рецепта |
-| `automation.skycooker_cabbage_cancel_timers_on_stop` | `automation` | Автоотмена таймеров рецепта при нажатии «Стоп» или вызове `skycooker.stop_cooking` |
+| `script.skycooker_cabbage_one_pot` | `script` | Тушёная капуста в 1 действие (`Тушение`, 50 мин, 100 °C, автоподогрев вкл) |
+| `script.skycooker_cabbage_quick_fry` | `script` | Опциональная общая обжарка лука, моркови и сосисок (`Жарка`, 10 мин, 170 °C) |
 
 ---
 
@@ -44,5 +40,6 @@
 
 ## Version
 
-- **1.1.0** (`2026-12-02`) — добавлен пошаговый сценарий рецепта тушёной капусты с сосисками (`skycooker_cabbage_recipe.yaml`, подсказки в Telegram и на Станцию Мини кухня) и блок управления рецептом на дашборде `skycooker_dashboard.yaml`.
+- **1.2.0** (`2026-12-02`) — упрощён сценарий тушёной капусты до 1-шагового формата книги рецептов Redmond (`Тушение` 50 мин + опциональная `Жарка` 10 мин, без промежуточных таймеров).
+- **1.1.0** (`2026-12-02`) — первичная многошаговая версия сценария тушёной капусты и блок на дашборде `skycooker_dashboard.yaml`.
 - **1.0.0** (`2026-12-02`) — первичная версия: уведомления через `packages/notifications`, скрипты запуска/остановки, конфигурация `yandex_smart_home` для 18 программ `RMC-M92S` и дашборд `skycooker_dashboard.yaml`.
