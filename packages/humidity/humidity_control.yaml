@@ -2766,7 +2766,7 @@ automation:
                   entity_id: "{{ power_ent }}"
           - action: script.notify_dispatch
             data:
-              level: "{{ 'p2_maintenance' if error_code in ['03', 'replace_filter', '04', 'maximum_schedules', '05', 'clean_tank'] else 'p1_urgent' }}"
+              level: "{{ 'p2_maintenance' if error_code in ['03', 'replace_filter', '04', 'maximum_schedules', '05', 'clean_tank'] else 'p3_info' }}"
               tag: "humidifier_error_eva"
               title: "{{ error_title }}"
               message: >
@@ -3520,7 +3520,7 @@ automation:
                   entity_id: "{{ power_ent }}"
           - action: script.notify_dispatch
             data:
-              level: "{{ 'p2_maintenance' if error_code in ['03', 'replace_filter', '04', 'maximum_schedules', '05', 'clean_tank'] else 'p1_urgent' }}"
+              level: "{{ 'p2_maintenance' if error_code in ['03', 'replace_filter', '04', 'maximum_schedules', '05', 'clean_tank'] else 'p3_info' }}"
               tag: "humidifier_error_zap"
               title: "{{ error_title }}"
               message: >

@@ -427,7 +427,7 @@ script:
           msg_txt: "{{ states('input_text.ack_' ~ slot_id ~ '_message') | default('Требуется подтверждение', true) }}"
           url_entity: "{{ 'input_text.ack_meeting_url_active' if slot_id == 'meeting' else 'input_text.ack_' ~ slot_id ~ '_url' }}"
           url_txt: "{{ states(url_entity) | default('', true) | trim }}"
-          tg_entity: "notify.telegram_bot_8110302509_1002715853345"
+          tg_entity: "notify.telegram_bot_8110302509_136544667"
           tag_id: "ack_{{ slot_id }}"
           act_ack: "ACK_{{ slot_id | upper }}"
           act_snooze: "SNOOZE_{{ slot_id | upper }}"
@@ -815,7 +815,7 @@ script:
           src_lbl: "{{ source_label | default('Подтверждено пользователем', true) }}"
           old_title: "{{ states('input_text.ack_' ~ slot_id ~ '_title') | default('Напоминание', true) }}"
           tg_msg_id: "{{ states('input_text.ack_' ~ slot_id ~ '_tg_msg_id') | default('', true) | trim }}"
-          tg_entity: "notify.telegram_bot_8110302509_1002715853345"
+          tg_entity: "notify.telegram_bot_8110302509_136544667"
           tag_id: "ack_{{ slot_id }}"
       - action: input_boolean.turn_off
         target:
@@ -990,7 +990,7 @@ script:
           resume_hm: "{{ (now() + timedelta(minutes=snooze_m)).strftime('%H:%M') }}"
           old_title: "{{ states('input_text.ack_' ~ slot_id ~ '_title') | default('Напоминание', true) }}"
           tg_msg_id: "{{ states('input_text.ack_' ~ slot_id ~ '_tg_msg_id') | default('', true) | trim }}"
-          tg_entity: "notify.telegram_bot_8110302509_1002715853345"
+          tg_entity: "notify.telegram_bot_8110302509_136544667"
           tag_id: "ack_{{ slot_id }}"
       - condition: template
         value_template: "{{ is_state('input_boolean.ack_' ~ slot_id ~ '_active', 'on') }}"

@@ -9,7 +9,7 @@
 3. **Строгий таргетинг устройств**:
    - Голос на Яндекс.Станции — **строго только** `media_player.yandex_station_m105j4010yy1mk` (`Станция Мини zap`) через `media_content_type: text` с `extra.volume_level` (автовозврат прежней громкости силами Glagol, без открытого микрофона).
    - Пуши и `clear_notification` — **строго только** `notify.mobile_app_zapphone` (`masy` не затрагивается).
-   - Telegram-сообщения и inline-кнопки — `notify.telegram_bot_8110302509_1002715853345` (`Срочные уведомления`).
+   - Telegram-сообщения и inline-кнопки — `notify.telegram_bot_8110302509_136544667` (личный чат с ботом `@hass_zap_bot`, `chat_id: 136544667`).
 4. **Режим работы 24/7**: деления на день и ночь нет.
 
 ## Лестница эскалации (`script.ack_reminder_start`)
