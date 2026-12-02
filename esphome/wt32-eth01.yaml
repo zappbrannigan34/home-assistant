@@ -102,6 +102,9 @@ ble_client:
         - binary_sensor.template.publish:
             id: itag_connected
             state: OFF
+        - binary_sensor.template.publish:
+            id: itag_raw_pulse
+            state: OFF
 
 binary_sensor:
   - platform: template
@@ -168,13 +171,17 @@ sensor:
       return (float) x[0];
     on_value:
       then:
-        - binary_sensor.template.publish:
-            id: itag_raw_pulse
-            state: ON
-        - delay: 50ms
-        - binary_sensor.template.publish:
-            id: itag_raw_pulse
-            state: OFF
+        - if:
+            condition:
+              lambda: 'return !std::isnan(x) && id(itag_connected).state;'
+            then:
+              - binary_sensor.template.publish:
+                  id: itag_raw_pulse
+                  state: ON
+              - delay: 50ms
+              - binary_sensor.template.publish:
+                  id: itag_raw_pulse
+                  state: OFF
 
   - platform: ble_client
     type: characteristic

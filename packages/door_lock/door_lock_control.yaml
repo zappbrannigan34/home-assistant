@@ -1,6 +1,6 @@
 # package: door_lock_control
-# Version: 1.0.9
-# Last Updated: 2026-12-02
+# Version: 1.0.10
+# Last Updated: 2026-12-03
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
 #          Bluetooth-прокси WT32-ETH01, чередование открытия/закрытия с кнопки iTag и
 #          двухэтапное автооткрытие по возвращении домой (Wi-Fi + точный GPS + Bermuda BLE).
@@ -648,25 +648,17 @@ automation:
   - id: "Замок двери: тихий опрос Wi-Fi и GPS при выходе за дверь"
     alias: door_lock_poll_phone_on_door_exit
     description: >
-      При закрытии замка или уходе телефона из зоны видимости WT32-ETH01 у двери тихо будит
-      датчики Companion App (Wi-Fi SSID и GPS), чтобы поход в магазин в том же доме или во двор
-      сразу фиксировался даже с заблокированным экраном в кармане.
+      При закрытии замка тихо будит датчики Companion App (Wi-Fi SSID и GPS), чтобы поход
+      в магазин в том же доме или во двор сразу фиксировался даже с заблокированным экраном.
     mode: restart
     trigger:
       - platform: state
         entity_id: lock.sherlock_m1
         to: "locked"
-      - platform: state
-        entity_id:
-          - device_tracker.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_bermuda_tracker
-          - device_tracker.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_bermuda_tracker
-          - device_tracker.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_bermuda_tracker
-        from: "home"
-        to: "not_home"
     action:
       - repeat:
           sequence:
-            - delay: "{{ '00:00:05' if repeat.index == 1 else '00:00:45' }}"
+            - delay: "{{ '00:00:10' if repeat.index == 1 else '00:00:45' }}"
             - if:
                 - condition: state
                   entity_id: binary_sensor.door_lock_zap_away
@@ -804,10 +796,18 @@ automation:
           - "unknown"
     condition:
       - condition: template
-        alias: "Реальное нажатие (MQTT single/double или свежее событие event < 15 с)"
+        alias: "Реальное нажатие при живом соединении (исключает ложный импульс NAN при обрыве/подключении BLE)"
         value_template: >
           {% if trigger.platform == 'mqtt' %}
             {{ (trigger.payload | default('', true) | string | lower | trim) in ['single', 'double'] }}
+          {% elif trigger.entity_id == 'event.wt32_eth01_bluetooth_proxy_knopka_itag_nazhatie' %}
+            {% set conn_ok = is_state('binary_sensor.wt32_eth01_bluetooth_proxy_knopka_itag_sviaz', 'on') %}
+            {% set conn_age = as_timestamp(now()) - as_timestamp(states.binary_sensor.wt32_eth01_bluetooth_proxy_knopka_itag_sviaz.last_changed, 0) %}
+            {{ conn_ok
+               and conn_age > 2.5
+               and trigger.to_state is not none
+               and (trigger.from_state is none or trigger.to_state.state != trigger.from_state.state)
+               and ((as_timestamp(now()) - as_timestamp(trigger.to_state.state, 0)) | abs < 15) }}
           {% else %}
             {{ trigger.to_state is not none
                and (trigger.from_state is none or trigger.to_state.state != trigger.from_state.state)
