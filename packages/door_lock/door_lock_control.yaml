@@ -1,9 +1,9 @@
 # package: door_lock_control
-# Version: 1.0.8
+# Version: 1.0.9
 # Last Updated: 2026-12-02
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
-#          Bluetooth-прокси WT32-ETH01, открытие с Bluetooth-кнопки iTag и двухэтапное
-#          автооткрытие по возвращении домой (Private BLE Device + Bermuda BLE).
+#          Bluetooth-прокси WT32-ETH01, чередование открытия/закрытия с кнопки iTag и
+#          двухэтапное автооткрытие по возвращении домой (Wi-Fi + точный GPS + Bermuda BLE).
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  YANDEX SMART HOME (slow: true исключает 3-секундный таймаут Алисы на 16-с BLE цикле)
@@ -88,7 +88,20 @@ input_number:
     unit_of_measurement: "s"
     icon: mdi:timer-lock-outline
 
+  door_lock_home_gps_radius_m:
+    name: "Door Lock Apartment GPS Radius"
+    min: 15
+    max: 80
+    step: 1
+    unit_of_measurement: "m"
+    icon: mdi:home-circle-outline
+
 input_text:
+  # Домашние Wi-Fi сети квартиры через запятую (для детекции выхода в магазин в том же доме / во двор)
+  door_lock_home_wifi_ssids:
+    name: "Door Lock Home Wi-Fi SSIDs"
+    max: 255
+    icon: mdi:wifi-home
   # Трекеры присутствия дома (через запятую: person.*, device_tracker.*)
   door_lock_zap_away_trackers:
     name: "Door Lock Zap Away Trackers"
@@ -139,10 +152,11 @@ input_datetime:
 # ──────────────────────────────────────────────────────────────────────────────
 
 template:
-  # Факт отсутствия каждого члена семьи дома по его трекерам (person / Wi-Fi / Companion / BLE tracker)
+  # Трёхуровневый факт ухода из квартиры (срабатывает и на дальний уход >100 м, и на поход
+  # в магазин/ПВЗ/двор в 25–90 м от дома или на 1-й этаж при отключении от домашнего Wi-Fi putinvor)
   - trigger:
       - platform: time_pattern
-        seconds: "/15"
+        seconds: "/10"
       - platform: state
         entity_id:
           - person.zap
@@ -151,6 +165,17 @@ template:
           - device_tracker.zapphone_2
           - device_tracker.masy_2
           - device_tracker.eva
+          - sensor.zapphone_wi_fi_connection_2
+          - sensor.masy_wi_fi_connection_2
+          - sensor.eva_wi_fi_connection
+          - binary_sensor.zapphone_wi_fi_state_2
+          - binary_sensor.masy_wi_fi_state_2
+          - binary_sensor.eva_wi_fi_state
+          - sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance
+          - sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance
+          - sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance
+          - input_text.door_lock_home_wifi_ssids
+          - input_number.door_lock_home_gps_radius_m
           - input_text.door_lock_zap_away_trackers
           - input_text.door_lock_masy_away_trackers
           - input_text.door_lock_eva_away_trackers
@@ -163,21 +188,45 @@ template:
         availability: >
           {{ states('input_text.door_lock_zap_away_trackers') not in ['unavailable'] }}
         state: >
-          {% set raw = states('input_text.door_lock_zap_away_trackers') | default('', true) %}
-          {% set ns = namespace(valid=0, any_home=false) %}
-          {% for item in raw.split(',') %}
-            {% set eid = item | trim %}
-            {% if eid %}
-              {% set st = states(eid) %}
-              {% if st not in ['unknown', 'unavailable', 'none', ''] %}
-                {% set ns.valid = ns.valid + 1 %}
-                {% if st == 'home' %}
-                  {% set ns.any_home = true %}
+          {% set b_raw = states('sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance') %}
+          {% set door_ble_near = b_raw not in ['unknown', 'unavailable', 'none', ''] and (0 <= (b_raw | float(999)) <= 14.0) %}
+          {% if door_ble_near %}
+            false
+          {% else %}
+            {% set raw = states('input_text.door_lock_zap_away_trackers') | default('', true) %}
+            {% set ns = namespace(valid=0, any_home=false) %}
+            {% for item in raw.split(',') %}
+              {% set eid = item | trim %}
+              {% if eid %}
+                {% set st = states(eid) %}
+                {% if st not in ['unknown', 'unavailable', 'none', ''] %}
+                  {% set ns.valid = ns.valid + 1 %}
+                  {% if st == 'home' %}
+                    {% set ns.any_home = true %}
+                  {% endif %}
                 {% endif %}
               {% endif %}
+            {% endfor %}
+            {% set zone_away = (ns.valid > 0 and not ns.any_home) %}
+            {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
+            {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
+              {% set ssids_raw = 'putinvor' %}
             {% endif %}
-          {% endfor %}
-          {{ ns.valid > 0 and not ns.any_home }}
+            {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+            {% set w_state = states('binary_sensor.zapphone_wi_fi_state_2') %}
+            {% set w_conn = states('sensor.zapphone_wi_fi_connection_2') | default('', true) | trim | lower %}
+            {% set wifi_away = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none'] and w_conn not in home_ssids) %}
+            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(24.0) %}
+            {% set d_km = distance('zone.home', 'device_tracker.zapphone_2') %}
+            {% set gps_acc = state_attr('device_tracker.zapphone_2', 'gps_accuracy') | float(999) %}
+            {% set gps_near_away = (d_km is not none and (d_km | float(0) * 1000.0) >= max_apt_m and gps_acc <= 25.0) %}
+            {{ zone_away or wifi_away or gps_near_away }}
+          {% endif %}
+        attributes:
+          gps_distance_m: >
+            {% set d_km = distance('zone.home', 'device_tracker.zapphone_2') %}
+            {{ (d_km | float(0) * 1000.0) | round(1) if d_km is not none else none }}
+          wifi_ssid: "{{ states('sensor.zapphone_wi_fi_connection_2') }}"
 
       - name: "Door Lock Masy Away"
         unique_id: door_lock_masy_away
@@ -185,21 +234,45 @@ template:
         availability: >
           {{ states('input_text.door_lock_masy_away_trackers') not in ['unavailable'] }}
         state: >
-          {% set raw = states('input_text.door_lock_masy_away_trackers') | default('', true) %}
-          {% set ns = namespace(valid=0, any_home=false) %}
-          {% for item in raw.split(',') %}
-            {% set eid = item | trim %}
-            {% if eid %}
-              {% set st = states(eid) %}
-              {% if st not in ['unknown', 'unavailable', 'none', ''] %}
-                {% set ns.valid = ns.valid + 1 %}
-                {% if st == 'home' %}
-                  {% set ns.any_home = true %}
+          {% set b_raw = states('sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance') %}
+          {% set door_ble_near = b_raw not in ['unknown', 'unavailable', 'none', ''] and (0 <= (b_raw | float(999)) <= 14.0) %}
+          {% if door_ble_near %}
+            false
+          {% else %}
+            {% set raw = states('input_text.door_lock_masy_away_trackers') | default('', true) %}
+            {% set ns = namespace(valid=0, any_home=false) %}
+            {% for item in raw.split(',') %}
+              {% set eid = item | trim %}
+              {% if eid %}
+                {% set st = states(eid) %}
+                {% if st not in ['unknown', 'unavailable', 'none', ''] %}
+                  {% set ns.valid = ns.valid + 1 %}
+                  {% if st == 'home' %}
+                    {% set ns.any_home = true %}
+                  {% endif %}
                 {% endif %}
               {% endif %}
+            {% endfor %}
+            {% set zone_away = (ns.valid > 0 and not ns.any_home) %}
+            {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
+            {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
+              {% set ssids_raw = 'putinvor' %}
             {% endif %}
-          {% endfor %}
-          {{ ns.valid > 0 and not ns.any_home }}
+            {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+            {% set w_state = states('binary_sensor.masy_wi_fi_state_2') %}
+            {% set w_conn = states('sensor.masy_wi_fi_connection_2') | default('', true) | trim | lower %}
+            {% set wifi_away = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none'] and w_conn not in home_ssids) %}
+            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(24.0) %}
+            {% set d_km = distance('zone.home', 'device_tracker.masy_2') %}
+            {% set gps_acc = state_attr('device_tracker.masy_2', 'gps_accuracy') | float(999) %}
+            {% set gps_near_away = (d_km is not none and (d_km | float(0) * 1000.0) >= max_apt_m and gps_acc <= 25.0) %}
+            {{ zone_away or wifi_away or gps_near_away }}
+          {% endif %}
+        attributes:
+          gps_distance_m: >
+            {% set d_km = distance('zone.home', 'device_tracker.masy_2') %}
+            {{ (d_km | float(0) * 1000.0) | round(1) if d_km is not none else none }}
+          wifi_ssid: "{{ states('sensor.masy_wi_fi_connection_2') }}"
 
       - name: "Door Lock Eva Away"
         unique_id: door_lock_eva_away
@@ -207,23 +280,47 @@ template:
         availability: >
           {{ states('input_text.door_lock_eva_away_trackers') not in ['unavailable'] }}
         state: >
-          {% set raw = states('input_text.door_lock_eva_away_trackers') | default('', true) %}
-          {% set ns = namespace(valid=0, any_home=false) %}
-          {% for item in raw.split(',') %}
-            {% set eid = item | trim %}
-            {% if eid %}
-              {% set st = states(eid) %}
-              {% if st not in ['unknown', 'unavailable', 'none', ''] %}
-                {% set ns.valid = ns.valid + 1 %}
-                {% if st == 'home' %}
-                  {% set ns.any_home = true %}
+          {% set b_raw = states('sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance') %}
+          {% set door_ble_near = b_raw not in ['unknown', 'unavailable', 'none', ''] and (0 <= (b_raw | float(999)) <= 14.0) %}
+          {% if door_ble_near %}
+            false
+          {% else %}
+            {% set raw = states('input_text.door_lock_eva_away_trackers') | default('', true) %}
+            {% set ns = namespace(valid=0, any_home=false) %}
+            {% for item in raw.split(',') %}
+              {% set eid = item | trim %}
+              {% if eid %}
+                {% set st = states(eid) %}
+                {% if st not in ['unknown', 'unavailable', 'none', ''] %}
+                  {% set ns.valid = ns.valid + 1 %}
+                  {% if st == 'home' %}
+                    {% set ns.any_home = true %}
+                  {% endif %}
                 {% endif %}
               {% endif %}
+            {% endfor %}
+            {% set zone_away = (ns.valid > 0 and not ns.any_home) %}
+            {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
+            {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
+              {% set ssids_raw = 'putinvor' %}
             {% endif %}
-          {% endfor %}
-          {{ ns.valid > 0 and not ns.any_home }}
+            {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+            {% set w_state = states('binary_sensor.eva_wi_fi_state') %}
+            {% set w_conn = states('sensor.eva_wi_fi_connection') | default('', true) | trim | lower %}
+            {% set wifi_away = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none'] and w_conn not in home_ssids) %}
+            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(24.0) %}
+            {% set d_km = distance('zone.home', 'device_tracker.eva') %}
+            {% set gps_acc = state_attr('device_tracker.eva', 'gps_accuracy') | float(999) %}
+            {% set gps_near_away = (d_km is not none and (d_km | float(0) * 1000.0) >= max_apt_m and gps_acc <= 25.0) %}
+            {{ zone_away or wifi_away or gps_near_away }}
+          {% endif %}
+        attributes:
+          gps_distance_m: >
+            {% set d_km = distance('zone.home', 'device_tracker.eva') %}
+            {{ (d_km | float(0) * 1000.0) | round(1) if d_km is not none else none }}
+          wifi_ssid: "{{ states('sensor.eva_wi_fi_connection') }}"
 
-  # Быстрый детектор подхода к двери взведённого участника (поддерживает и метры Bermuda, и dBm RSSI)
+  # Быстрый детектор подхода к двери взведённого участника (реагирует мгновенно на пакет Bermuda + резерв 2 с)
   - trigger:
       - platform: time_pattern
         seconds: "/2"
@@ -233,6 +330,11 @@ template:
           - input_boolean.door_lock_zap_armed
           - input_boolean.door_lock_masy_armed
           - input_boolean.door_lock_eva_armed
+          - input_number.door_lock_unlock_distance_m
+          - input_number.door_lock_unlock_rssi_dbm
+          - sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance
+          - sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance
+          - sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance
       - platform: homeassistant
         event: start
     sensor:
@@ -543,6 +645,66 @@ automation:
           ble_list_entity: "{{ ble_text_entity }}"
           mode_op: "remove"
 
+  - id: "Замок двери: тихий опрос Wi-Fi и GPS при выходе за дверь"
+    alias: door_lock_poll_phone_on_door_exit
+    description: >
+      При закрытии замка или уходе телефона из зоны видимости WT32-ETH01 у двери тихо будит
+      датчики Companion App (Wi-Fi SSID и GPS), чтобы поход в магазин в том же доме или во двор
+      сразу фиксировался даже с заблокированным экраном в кармане.
+    mode: restart
+    trigger:
+      - platform: state
+        entity_id: lock.sherlock_m1
+        to: "locked"
+      - platform: state
+        entity_id:
+          - device_tracker.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_bermuda_tracker
+          - device_tracker.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_bermuda_tracker
+          - device_tracker.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_bermuda_tracker
+        from: "home"
+        to: "not_home"
+    action:
+      - repeat:
+          sequence:
+            - delay: "{{ '00:00:05' if repeat.index == 1 else '00:00:45' }}"
+            - if:
+                - condition: state
+                  entity_id: binary_sensor.door_lock_zap_away
+                  state: "off"
+              then:
+                - action: notify.mobile_app_zapphone
+                  continue_on_error: true
+                  data:
+                    message: "command_update_sensors"
+                    data:
+                      ttl: 0
+                      priority: "high"
+            - if:
+                - condition: state
+                  entity_id: binary_sensor.door_lock_masy_away
+                  state: "off"
+              then:
+                - action: notify.mobile_app_masy
+                  continue_on_error: true
+                  data:
+                    message: "command_update_sensors"
+                    data:
+                      ttl: 0
+                      priority: "high"
+            - if:
+                - condition: state
+                  entity_id: binary_sensor.door_lock_eva_away
+                  state: "off"
+              then:
+                - action: notify.mobile_app_eva
+                  continue_on_error: true
+                  data:
+                    message: "command_update_sensors"
+                    data:
+                      ttl: 0
+                      priority: "high"
+          count: 3
+
   - id: "Замок двери: автоматическое открытие при подходе снаружи"
     alias: door_lock_auto_unlock_on_arrival
     description: >
@@ -567,8 +729,8 @@ automation:
         entity_id: input_boolean.door_lock_auto_unlock_enabled
         state: "on"
       - condition: template
-        alias: "Защита от повторного срабатывания по cooldown"
-        value_template: "{{ (as_timestamp(now()) - last_ts) >= cooldown_sec }}"
+        alias: "Замок доступен в Home Assistant"
+        value_template: "{{ states('lock.sherlock_m1') != 'unavailable' }}"
       - condition: template
         alias: "Опциональное подтверждение человека перед дверью по камере Frigate kvartira"
         value_template: >
@@ -580,7 +742,7 @@ automation:
                or (as_timestamp(now()) - as_timestamp(states.binary_sensor.kvartira_person_occupancy.last_changed, 0)) <= 45 }}
           {% endif %}
     action:
-      # Сначала снимаем взвод и очищаем список стационарных маячков участника
+      # Сначала снимаем взвод участника (даже если двое пришли вместе и сработал cooldown, оба флага гаснут у двери)
       - action: input_boolean.turn_off
         target:
           entity_id: "{{ arm_boolean }}"
@@ -588,14 +750,16 @@ automation:
         data:
           ble_list_entity: "{{ ble_text_entity }}"
           mode_op: "remove"
-      # Если замок уже открывается кнопкой/Алисой (14–18 с цикл) или открылся < 30 с назад — не крутим мотор повторно
+      # Если замок уже открывается, открылся < 30 с назад или действует cooldown (второй человек из пары) — мотор повторно не крутим
       - if:
           - condition: template
-            alias: "Замок не занят текущей операцией и не был открыт только что (< 30 с)"
+            alias: "Прошёл cooldown и замок сейчас не открывается и не был открыт только что (< 30 с)"
             value_template: >
               {% set st = states('lock.sherlock_m1') %}
               {% set age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
-              {{ st not in ['unlocking', 'locking', 'unavailable'] and not (st == 'unlocked' and age < 30) }}
+              {{ (as_timestamp(now()) - last_ts) >= cooldown_sec
+                 and st not in ['unlocking', 'locking', 'unavailable']
+                 and not (st == 'unlocked' and age < 30) }}
         then:
           - action: input_datetime.set_datetime
             target:
