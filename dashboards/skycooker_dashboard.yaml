@@ -33,6 +33,43 @@ views:
         delayed_launch_time_entity: sensor.skycooker_rmc_m92s_delayed_launch_time
 
       - type: entities
+        title: "🍲 Рецепт: Тушёная капуста с сосисками"
+        show_header_toggle: false
+        entities:
+          - entity: script.skycooker_cabbage_stage1_fry
+            name: "Этап 1: Жарка 18 мин (сосиски → лук → капуста)"
+            icon: mdi:stove
+          - entity: script.skycooker_cabbage_stage2_stew
+            name: "Этап 2: Тушение 40 мин (томат + вода → чеснок за 6 мин)"
+            icon: mdi:pot-steam
+          - entity: script.skycooker_cabbage_evaporate
+            name: "Выпарить лишнюю влагу: Жарка 4 мин"
+            icon: mdi:fire
+          - entity: script.skycooker_cabbage_preset_stage1
+            name: "Подготовить Этап 1 без включения нагрева"
+            icon: mdi:cog-play-outline
+          - entity: script.skycooker_cabbage_stop_all
+            name: "Стоп мультиварки и таймеров рецепта"
+            icon: mdi:stop-circle-outline
+
+      - type: markdown
+        title: "Шпаргалка по шагам (RMC-M92S)"
+        content: |
+          **Этап 1 — «Жарка» 18 мин (крышка ОТКРЫТА):**
+          - **0–5 мин:** 1 ст. л. раст. масла → обжарить сосиски → убрать на тарелку.
+          - **5–9 мин:** +2 ст. л. раст. и 25 г слив. масла → обжарить лук.
+          - **9–12 мин:** добавить морковь.
+          - **12–18 мин:** выложить капусту и помешивать открытой 6 мин.
+
+          **Этап 2 — «Тушение» 40 мин (крышка ЗАКРЫТА, автоподогрев ВКЛ):**
+          - Залить **80–100 мл горячей воды** с 2 ст. л. томатной пасты, 1 ч. л. сахара, 1 ч. л. копчёной паприки, 1 ч. л. соли + лавровый лист.
+          - **На 20-й мин:** перемешать и проверить влагу на дне.
+          - **За 6 мин до конца:** вернуть сосиски + чеснок (3–4 зубчика) + перец (+ по желанию 1 ч. л. яблочного уксуса).
+          - **Финал:** вытащить лавровый лист, настоять **10 мин** на автоподогреве.
+
+          *Подсказки по каждому шагу автоматически приходят в Telegram и озвучиваются на Станции Мини (Кухня).*
+
+      - type: entities
         title: Состояние и диагностика
         show_header_toggle: false
         entities:
