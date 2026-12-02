@@ -34,6 +34,7 @@
 ## Зависимости на сервере (не в git)
 
 - Интеграция `custom_components/skycooker` (`kai-zer-ru/skycooker-ha` v1.3.5), режим `persistent_connection: false`, `scan_interval: 30 с`.
+  - **Локальный патч `skycooker_cooking_controller.py` (`2026-12-02`):** в апстриме v1.3.5 методы `start()` и `start_delayed()` проверяли `if not self.connection_manager.connected:` **до** вызова `connect_if_need()`, а `stop_cooking()` вызывал `turn_off()` без `connect_if_need()` / `update_lock` — из-за этого все три команды падали с `SkyCookerError("Устройство не подключено")` при `persistent_connection: false`. Пропатчены `start()`, `start_delayed()` и `stop_cooking()` (`async with update_lock` + `connect_if_need()` + `finally: disconnect_if_need()`). При обновлении интеграции через HACS проверить, исправлен ли баг в апстриме.
 - Ресурс Lovelace `/local/community/skycooker-ha-card/skycooker-ha-card.js` (`kai-zer-ru/skycooker-ha-card` v1.4.1) и регистрация дашборда `skycooker-control` в `/config/configuration.yaml`.
 
 ---
