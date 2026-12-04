@@ -1,9 +1,19 @@
 # package: door_lock_control
-# Version: 1.0.10
-# Last Updated: 2026-12-03
+# Version: 2.0.0
+# Last Updated: 2026-12-04
 # Purpose: Локальное управление замком Xiaomi Sherlock M1 (lock.sherlock_m1) через
 #          Bluetooth-прокси WT32-ETH01, чередование открытия/закрытия с кнопки iTag и
-#          двухэтапное автооткрытие по возвращении домой (Wi-Fi + точный GPS + Bermuda BLE).
+#          отказоустойчивый конечный автомат автооткрытия по возвращении домой.
+#
+# Инварианты безопасности v2.0.0:
+#   I1. Нет ложного взвода дома: активный домашний Wi-Fi putinvor блокирует GPS-дрейф (< 100 м),
+#       а ночное засыпание Wi-Fi на тумбочке (< 22 м без прохода мимо дверного BLE/замка) не взводит уход.
+#   I2. Только непрерывный уход: взвод требует непрерывного away == on (нативный for: на триггере),
+#       любое возвращение в off/unavailable сбрасывает таймер.
+#   I3. Совместный приход без двойного открытия: mode: queued + атомарный сброс armed у ВСЕХ
+#       участников, находящихся у двери/дома, при любом открытии или закрытии замка изнутри.
+#   I4. Быстрый сброс взвода по стабильному домашнему Wi-Fi (3 мин на putinvor) + 15 мин резерв.
+#   I5. Защита кнопки iTag от NAN-импульса при разрыве BLE (sviaz == on и стаж > 2.5 с).
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  YANDEX SMART HOME (slow: true исключает 3-секундный таймаут Алисы на 16-с BLE цикле)
@@ -97,11 +107,12 @@ input_number:
     icon: mdi:home-circle-outline
 
 input_text:
-  # Домашние Wi-Fi сети квартиры через запятую (для детекции выхода в магазин в том же доме / во двор)
+  # Домашние Wi-Fi сети квартиры через запятую (защита от GPS-дрейфа дома и детекция выхода в магазин)
   door_lock_home_wifi_ssids:
     name: "Door Lock Home Wi-Fi SSIDs"
     max: 255
     icon: mdi:wifi-home
+
   # Трекеры присутствия дома (через запятую: person.*, device_tracker.*)
   door_lock_zap_away_trackers:
     name: "Door Lock Zap Away Trackers"
@@ -152,8 +163,15 @@ input_datetime:
 # ──────────────────────────────────────────────────────────────────────────────
 
 template:
-  # Трёхуровневый факт ухода из квартиры (срабатывает и на дальний уход >100 м, и на поход
-  # в магазин/ПВЗ/двор в 25–90 м от дома или на 1-й этаж при отключении от домашнего Wi-Fi putinvor)
+  # Устойчивый детектор ухода из квартиры (инвариант I1):
+  #   - Если дверной BLE WT32-ETH01 видит телефон <= 14 м -> дома (false).
+  #   - Если телефон на домашнем Wi-Fi (putinvor) -> дома (false), кроме дальнего zone_away (> 100 м).
+  #   - Если Wi-Fi отключён от putinvor (и не <unknown ssid>):
+  #       * для входа в away требуется подтверждение: GPS >= 22 м (acc <= 35 м) ИЛИ
+  #         личный проход мимо дверного BLE / срабатывание замка за последние 5 мин
+  #         (исключает ночное засыпание Wi-Fi на тумбочке в спальне);
+  #       * после входа в away удерживается (гистерезис) до возврата на putinvor или BLE у двери.
+  #   - Если тумблер Wi-Fi выключен (например у Евы) -> точный уличный GPS >= home_gps_radius_m (acc <= 22 м).
   - trigger:
       - platform: time_pattern
         seconds: "/10"
@@ -188,9 +206,18 @@ template:
         availability: >
           {{ states('input_text.door_lock_zap_away_trackers') not in ['unavailable'] }}
         state: >
-          {% set b_raw = states('sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance') %}
+          {% set b_eid = 'sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance' %}
+          {% set b_raw = states(b_eid) %}
           {% set door_ble_near = b_raw not in ['unknown', 'unavailable', 'none', ''] and (0 <= (b_raw | float(999)) <= 14.0) %}
-          {% if door_ble_near %}
+          {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
+          {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
+            {% set ssids_raw = 'putinvor' %}
+          {% endif %}
+          {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+          {% set w_state = states('binary_sensor.zapphone_wi_fi_state_2') %}
+          {% set w_conn = states('sensor.zapphone_wi_fi_connection_2') | default('', true) | trim | lower %}
+          {% set on_home_wifi = (w_conn in home_ssids) %}
+          {% if door_ble_near or on_home_wifi %}
             false
           {% else %}
             {% set raw = states('input_text.door_lock_zap_away_trackers') | default('', true) %}
@@ -208,18 +235,29 @@ template:
               {% endif %}
             {% endfor %}
             {% set zone_away = (ns.valid > 0 and not ns.any_home) %}
-            {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
-            {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
-              {% set ssids_raw = 'putinvor' %}
-            {% endif %}
-            {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
-            {% set w_state = states('binary_sensor.zapphone_wi_fi_state_2') %}
-            {% set w_conn = states('sensor.zapphone_wi_fi_connection_2') | default('', true) | trim | lower %}
-            {% set wifi_away = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none'] and w_conn not in home_ssids) %}
-            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(24.0) %}
+
+            {% set wifi_off_home = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none', '<unknown ssid>']) %}
+            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(26.0) %}
             {% set d_km = distance('zone.home', 'device_tracker.zapphone_2') %}
+            {% set d_m = (d_km | float(0) * 1000.0) if d_km is not none else 0.0 %}
             {% set gps_acc = state_attr('device_tracker.zapphone_2', 'gps_accuracy') | float(999) %}
-            {% set gps_near_away = (d_km is not none and (d_km | float(0) * 1000.0) >= max_apt_m and gps_acc <= 25.0) %}
+
+            {% set was_away = is_state('binary_sensor.door_lock_zap_away', 'on') %}
+            {% set b_age = as_timestamp(now()) - as_timestamp(states[b_eid].last_changed if b_eid in states else 0, 0) %}
+            {% set lock_age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
+            {% set auto_unlock_age = as_timestamp(now()) - as_timestamp(states('input_datetime.door_lock_last_auto_unlock'), 0) %}
+            {% set recent_personal_locked_exit = (
+                 is_state('lock.sherlock_m1', 'locked')
+                 and state_attr('lock.sherlock_m1', 'last_action') == 'lock_ok'
+                 and lock_age <= 300
+                 and b_age <= 300
+                 and auto_unlock_age > 120
+               ) %}
+            {% set exit_corroborated = was_away or (d_m >= 22.0 and gps_acc <= 35.0) or recent_personal_locked_exit %}
+
+            {% set wifi_away = (wifi_off_home and exit_corroborated) %}
+            {% set gps_near_away = (d_km is not none and d_m >= max_apt_m and gps_acc <= 22.0) %}
+
             {{ zone_away or wifi_away or gps_near_away }}
           {% endif %}
         attributes:
@@ -234,9 +272,18 @@ template:
         availability: >
           {{ states('input_text.door_lock_masy_away_trackers') not in ['unavailable'] }}
         state: >
-          {% set b_raw = states('sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance') %}
+          {% set b_eid = 'sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance' %}
+          {% set b_raw = states(b_eid) %}
           {% set door_ble_near = b_raw not in ['unknown', 'unavailable', 'none', ''] and (0 <= (b_raw | float(999)) <= 14.0) %}
-          {% if door_ble_near %}
+          {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
+          {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
+            {% set ssids_raw = 'putinvor' %}
+          {% endif %}
+          {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+          {% set w_state = states('binary_sensor.masy_wi_fi_state_2') %}
+          {% set w_conn = states('sensor.masy_wi_fi_connection_2') | default('', true) | trim | lower %}
+          {% set on_home_wifi = (w_conn in home_ssids) %}
+          {% if door_ble_near or on_home_wifi %}
             false
           {% else %}
             {% set raw = states('input_text.door_lock_masy_away_trackers') | default('', true) %}
@@ -254,18 +301,29 @@ template:
               {% endif %}
             {% endfor %}
             {% set zone_away = (ns.valid > 0 and not ns.any_home) %}
-            {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
-            {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
-              {% set ssids_raw = 'putinvor' %}
-            {% endif %}
-            {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
-            {% set w_state = states('binary_sensor.masy_wi_fi_state_2') %}
-            {% set w_conn = states('sensor.masy_wi_fi_connection_2') | default('', true) | trim | lower %}
-            {% set wifi_away = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none'] and w_conn not in home_ssids) %}
-            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(24.0) %}
+
+            {% set wifi_off_home = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none', '<unknown ssid>']) %}
+            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(26.0) %}
             {% set d_km = distance('zone.home', 'device_tracker.masy_2') %}
+            {% set d_m = (d_km | float(0) * 1000.0) if d_km is not none else 0.0 %}
             {% set gps_acc = state_attr('device_tracker.masy_2', 'gps_accuracy') | float(999) %}
-            {% set gps_near_away = (d_km is not none and (d_km | float(0) * 1000.0) >= max_apt_m and gps_acc <= 25.0) %}
+
+            {% set was_away = is_state('binary_sensor.door_lock_masy_away', 'on') %}
+            {% set b_age = as_timestamp(now()) - as_timestamp(states[b_eid].last_changed if b_eid in states else 0, 0) %}
+            {% set lock_age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
+            {% set auto_unlock_age = as_timestamp(now()) - as_timestamp(states('input_datetime.door_lock_last_auto_unlock'), 0) %}
+            {% set recent_personal_locked_exit = (
+                 is_state('lock.sherlock_m1', 'locked')
+                 and state_attr('lock.sherlock_m1', 'last_action') == 'lock_ok'
+                 and lock_age <= 300
+                 and b_age <= 300
+                 and auto_unlock_age > 120
+               ) %}
+            {% set exit_corroborated = was_away or (d_m >= 22.0 and gps_acc <= 35.0) or recent_personal_locked_exit %}
+
+            {% set wifi_away = (wifi_off_home and exit_corroborated) %}
+            {% set gps_near_away = (d_km is not none and d_m >= max_apt_m and gps_acc <= 22.0) %}
+
             {{ zone_away or wifi_away or gps_near_away }}
           {% endif %}
         attributes:
@@ -280,9 +338,18 @@ template:
         availability: >
           {{ states('input_text.door_lock_eva_away_trackers') not in ['unavailable'] }}
         state: >
-          {% set b_raw = states('sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance') %}
+          {% set b_eid = 'sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance' %}
+          {% set b_raw = states(b_eid) %}
           {% set door_ble_near = b_raw not in ['unknown', 'unavailable', 'none', ''] and (0 <= (b_raw | float(999)) <= 14.0) %}
-          {% if door_ble_near %}
+          {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
+          {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
+            {% set ssids_raw = 'putinvor' %}
+          {% endif %}
+          {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+          {% set w_state = states('binary_sensor.eva_wi_fi_state') %}
+          {% set w_conn = states('sensor.eva_wi_fi_connection') | default('', true) | trim | lower %}
+          {% set on_home_wifi = (w_conn in home_ssids) %}
+          {% if door_ble_near or on_home_wifi %}
             false
           {% else %}
             {% set raw = states('input_text.door_lock_eva_away_trackers') | default('', true) %}
@@ -300,18 +367,29 @@ template:
               {% endif %}
             {% endfor %}
             {% set zone_away = (ns.valid > 0 and not ns.any_home) %}
-            {% set ssids_raw = states('input_text.door_lock_home_wifi_ssids') %}
-            {% if ssids_raw in ['unknown', 'unavailable', 'none', ''] %}
-              {% set ssids_raw = 'putinvor' %}
-            {% endif %}
-            {% set home_ssids = ssids_raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
-            {% set w_state = states('binary_sensor.eva_wi_fi_state') %}
-            {% set w_conn = states('sensor.eva_wi_fi_connection') | default('', true) | trim | lower %}
-            {% set wifi_away = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none'] and w_conn not in home_ssids) %}
-            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(24.0) %}
+
+            {% set wifi_off_home = (w_state == 'on' and w_conn not in ['', 'unknown', 'unavailable', 'none', '<unknown ssid>']) %}
+            {% set max_apt_m = states('input_number.door_lock_home_gps_radius_m') | float(26.0) %}
             {% set d_km = distance('zone.home', 'device_tracker.eva') %}
+            {% set d_m = (d_km | float(0) * 1000.0) if d_km is not none else 0.0 %}
             {% set gps_acc = state_attr('device_tracker.eva', 'gps_accuracy') | float(999) %}
-            {% set gps_near_away = (d_km is not none and (d_km | float(0) * 1000.0) >= max_apt_m and gps_acc <= 25.0) %}
+
+            {% set was_away = is_state('binary_sensor.door_lock_eva_away', 'on') %}
+            {% set b_age = as_timestamp(now()) - as_timestamp(states[b_eid].last_changed if b_eid in states else 0, 0) %}
+            {% set lock_age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
+            {% set auto_unlock_age = as_timestamp(now()) - as_timestamp(states('input_datetime.door_lock_last_auto_unlock'), 0) %}
+            {% set recent_personal_locked_exit = (
+                 is_state('lock.sherlock_m1', 'locked')
+                 and state_attr('lock.sherlock_m1', 'last_action') == 'lock_ok'
+                 and lock_age <= 300
+                 and b_age <= 300
+                 and auto_unlock_age > 120
+               ) %}
+            {% set exit_corroborated = was_away or (d_m >= 22.0 and gps_acc <= 35.0) or recent_personal_locked_exit %}
+
+            {% set wifi_away = (wifi_off_home and exit_corroborated) %}
+            {% set gps_near_away = (d_km is not none and d_m >= max_apt_m and gps_acc <= 22.0) %}
+
             {{ zone_away or wifi_away or gps_near_away }}
           {% endif %}
         attributes:
@@ -403,6 +481,7 @@ script:
   door_lock_refresh_stationary_ble_ignore:
     alias: "Обновить список BLE-устройств, оставленных дома"
     mode: queued
+    max: 10
     fields:
       ble_list_entity:
         description: "input_text со списком BLE-сенсоров ушедшего участника"
@@ -438,11 +517,73 @@ script:
         data:
           value: "{{ new_ignore[:255] }}"
 
+  door_lock_disarm_present_members:
+    alias: "Снять взвод у всех участников, находящихся у двери или дома"
+    description: >
+      Атомарно гасит armed = off у указанного участника (если передан) и у всех остальных
+      членов семьи, которые уже дома или рядом с дверью (away == off, BLE <= 14 м или домашний Wi-Fi).
+      Исключает повторное открытие изнутри при совместном возвращении вдвоём или втроём.
+    mode: queued
+    max: 10
+    fields:
+      primary_member:
+        description: "Основной участник, вызвавший открытие (опционально: zap / masy / eva)"
+      strict_indoor_only:
+        description: "Если true (при закрытии замка) — гасить только тех, кто реально на домашнем Wi-Fi или в BLE у двери"
+    sequence:
+      - variables:
+          home_ssids: >
+            {% set raw = states('input_text.door_lock_home_wifi_ssids') %}
+            {% if raw in ['unknown', 'unavailable', 'none', ''] %}{% set raw = 'putinvor' %}{% endif %}
+            {{ raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list }}
+      - repeat:
+          for_each:
+            - id: "zap"
+              ble: "sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance"
+              wifi: "sensor.zapphone_wi_fi_connection_2"
+            - id: "masy"
+              ble: "sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance"
+              wifi: "sensor.masy_wi_fi_connection_2"
+            - id: "eva"
+              ble: "sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance"
+              wifi: "sensor.eva_wi_fi_connection"
+          sequence:
+            - if:
+                - condition: template
+                  value_template: >
+                    {% set m = repeat.item.id %}
+                    {% set is_armed = is_state('input_boolean.door_lock_' ~ m ~ '_armed', 'on') %}
+                    {% if not is_armed %}
+                      false
+                    {% else %}
+                      {% set b_raw = states(repeat.item.ble) %}
+                      {% set ble_near = b_raw not in ['unknown', 'unavailable', 'none', ''] and (0 <= (b_raw | float(999)) <= 14.0) %}
+                      {% set w_conn = states(repeat.item.wifi) | default('', true) | trim | lower %}
+                      {% set on_wifi = w_conn in home_ssids %}
+                      {% if strict_indoor_only | default(false) %}
+                        {{ ble_near or on_wifi }}
+                      {% else %}
+                        {{ (primary_member | default('', true) == m)
+                           or is_state('binary_sensor.door_lock_' ~ m ~ '_away', 'off')
+                           or is_state('sensor.door_lock_approaching_member', m)
+                           or ble_near
+                           or on_wifi }}
+                      {% endif %}
+                    {% endif %}
+              then:
+                - action: input_boolean.turn_off
+                  target:
+                    entity_id: "input_boolean.door_lock_{{ repeat.item.id }}_armed"
+                - action: script.door_lock_refresh_stationary_ble_ignore
+                  data:
+                    ble_list_entity: "input_text.door_lock_{{ repeat.item.id }}_ble_sensors"
+                    mode_op: "remove"
+
   door_lock_close:
     alias: "Закрыть замок"
     description: >
       Прямое закрытие замка Xiaomi Sherlock M1 с одного нажатия (для плитки быстрых настроек
-      Android независимо от последнего статуса в HA, с защитой на 14–18 с BLE-цикла).
+      Android независимо от последнего статуса в HA, без задержки после остановки мотора).
     icon: mdi:lock
     mode: single
     max_exceeded: silent
@@ -460,7 +601,7 @@ script:
     alias: "Открыть замок"
     description: >
       Прямое открытие замка Xiaomi Sherlock M1 с одного нажатия (для плитки быстрых настроек
-      Android независимо от последнего статуса в HA, с защитой на время BLE-цикла и снятием взвода).
+      Android независимо от последнего статуса в HA, с атомарным снятием взвода у присутствующих).
     icon: mdi:lock-open-variant
     mode: single
     max_exceeded: silent
@@ -469,26 +610,7 @@ script:
         alias: "Замок сейчас не занят другой BLE-командой"
         value_template: >
           {{ states('lock.sherlock_m1') not in ['unlocking', 'locking', 'unavailable'] }}
-      - repeat:
-          for_each:
-            - "zap"
-            - "masy"
-            - "eva"
-          sequence:
-            - if:
-                - condition: template
-                  value_template: >
-                    {{ is_state('input_boolean.door_lock_' ~ repeat.item ~ '_armed', 'on')
-                       and (is_state('binary_sensor.door_lock_' ~ repeat.item ~ '_away', 'off')
-                            or is_state('sensor.door_lock_approaching_member', repeat.item)) }}
-              then:
-                - action: input_boolean.turn_off
-                  target:
-                    entity_id: "input_boolean.door_lock_{{ repeat.item }}_armed"
-                - action: script.door_lock_refresh_stationary_ble_ignore
-                  data:
-                    ble_list_entity: "input_text.door_lock_{{ repeat.item }}_ble_sensors"
-                    mode_op: "remove"
+      - action: script.door_lock_disarm_present_members
       - action: lock.unlock
         continue_on_error: true
         target:
@@ -502,31 +624,42 @@ automation:
   - id: "Замок двери: взвод автооткрытия при уходе из дома"
     alias: door_lock_arm_on_departure
     description: >
-      Взводит флаг возвращения только после устойчивого отсутствия человека дома,
-      запоминая оставленные в квартире часы/маячки, чтобы исключить ложное открытие.
+      Взводит флаг возвращения только после НЕПРЕРЫВНОГО отсутствия человека дома
+      в течение door_lock_away_arm_minutes (нативный триггер for: прерывает взвод при любом
+      мигании датчика в off/unavailable), запоминая оставленные в квартире часы/маячки.
     mode: parallel
+    max: 6
     trigger:
       - platform: state
         entity_id: binary_sensor.door_lock_zap_away
+        from: "off"
         to: "on"
+        for:
+          minutes: "{{ states('input_number.door_lock_away_arm_minutes') | int(2) }}"
         id: zap
       - platform: state
         entity_id: binary_sensor.door_lock_masy_away
+        from: "off"
         to: "on"
+        for:
+          minutes: "{{ states('input_number.door_lock_away_arm_minutes') | int(2) }}"
         id: masy
       - platform: state
         entity_id: binary_sensor.door_lock_eva_away
+        from: "off"
         to: "on"
+        for:
+          minutes: "{{ states('input_number.door_lock_away_arm_minutes') | int(2) }}"
         id: eva
     variables:
-      arm_minutes: "{{ states('input_number.door_lock_away_arm_minutes') | int(3) }}"
       arm_boolean: "input_boolean.door_lock_{{ trigger.id }}_armed"
       ble_text_entity: "input_text.door_lock_{{ trigger.id }}_ble_sensors"
-    action:
-      - delay:
-          minutes: "{{ arm_minutes }}"
+      notify_service: "notify.mobile_app_{{ 'zapphone' if trigger.id == 'zap' else trigger.id }}"
+    condition:
       - condition: template
+        alias: "Датчик away всё ещё в состоянии on"
         value_template: "{{ is_state(trigger.entity_id, 'on') }}"
+    action:
       - action: script.door_lock_refresh_stationary_ble_ignore
         data:
           ble_list_entity: "{{ ble_text_entity }}"
@@ -534,49 +667,20 @@ automation:
       - action: input_boolean.turn_on
         target:
           entity_id: "{{ arm_boolean }}"
-      - choose:
-          - conditions:
-              - condition: template
-                value_template: "{{ trigger.id == 'zap' }}"
-            sequence:
-              - action: notify.mobile_app_zapphone
-                continue_on_error: true
-                data:
-                  message: "command_ble_transmitter"
-                  data:
-                    command: "turn_on"
-                    ttl: 0
-                    priority: "high"
-          - conditions:
-              - condition: template
-                value_template: "{{ trigger.id == 'masy' }}"
-            sequence:
-              - action: notify.mobile_app_masy
-                continue_on_error: true
-                data:
-                  message: "command_ble_transmitter"
-                  data:
-                    command: "turn_on"
-                    ttl: 0
-                    priority: "high"
-          - conditions:
-              - condition: template
-                value_template: "{{ trigger.id == 'eva' }}"
-            sequence:
-              - action: notify.mobile_app_eva
-                continue_on_error: true
-                data:
-                  message: "command_ble_transmitter"
-                  data:
-                    command: "turn_on"
-                    ttl: 0
-                    priority: "high"
+      - action: "{{ notify_service }}"
+        continue_on_error: true
+        data:
+          message: "command_ble_transmitter"
+          data:
+            command: "turn_on"
+            ttl: 0
+            priority: "high"
 
   - id: "Замок двери: тихий запуск BLE-маяка при входе во двор"
     alias: door_lock_wake_ble_on_geofence_entry
     description: >
-      Страховка на случай перезагрузки телефона вне дома: при входе в 100-метровую
-      GPS-зону home тихо отправляет служебную команду включения BLE-передатчика.
+      Страховка на случай перезагрузки телефона вне дома: при входе в домашнюю зону
+      тихо отправляет служебную команду включения BLE-передатчика.
     mode: parallel
     trigger:
       - platform: state
@@ -613,11 +717,39 @@ automation:
   - id: "Замок двери: снятие взвода через 15 минут после возвращения домой"
     alias: door_lock_disarm_after_settled_home
     description: >
-      Если человек открыл дверь обычным ключом, через 15 минут домашнего присутствия
-      сбрасывает взвод возвращения (запас на парковку во дворе и лифт внутри GPS-зоны home),
-      чтобы подход к двери изнутри квартиры позже не открыл замок.
+      Сбрасывает оставшийся взвод, если человек зашёл домой ключом/сенсором или вместе
+      с другим членом семьи: быстро через 3 минуты стабильного домашнего Wi-Fi putinvor,
+      либо через 15 минут статуса away == off (если Wi-Fi на телефоне выключен), а также
+      при закрытии замка изнутри.
     mode: parallel
+    max: 10
     trigger:
+      # Быстрый сброс: 3 минуты непрерывного нахождения на домашнем Wi-Fi (запас на лифт, но не 15 мин!)
+      - platform: template
+        value_template: >
+          {% set raw = states('input_text.door_lock_home_wifi_ssids') %}
+          {% if raw in ['unknown', 'unavailable', 'none', ''] %}{% set raw = 'putinvor' %}{% endif %}
+          {% set ssids = raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+          {{ (states('sensor.zapphone_wi_fi_connection_2') | default('', true) | trim | lower) in ssids }}
+        for: "00:03:00"
+        id: zap
+      - platform: template
+        value_template: >
+          {% set raw = states('input_text.door_lock_home_wifi_ssids') %}
+          {% if raw in ['unknown', 'unavailable', 'none', ''] %}{% set raw = 'putinvor' %}{% endif %}
+          {% set ssids = raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+          {{ (states('sensor.masy_wi_fi_connection_2') | default('', true) | trim | lower) in ssids }}
+        for: "00:03:00"
+        id: masy
+      - platform: template
+        value_template: >
+          {% set raw = states('input_text.door_lock_home_wifi_ssids') %}
+          {% if raw in ['unknown', 'unavailable', 'none', ''] %}{% set raw = 'putinvor' %}{% endif %}
+          {% set ssids = raw.split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+          {{ (states('sensor.eva_wi_fi_connection') | default('', true) | trim | lower) in ssids }}
+        for: "00:03:00"
+        id: eva
+      # Резервный сброс (если Wi-Fi выключен): 15 минут домашнего статуса away == off
       - platform: state
         entity_id: binary_sensor.door_lock_zap_away
         to: "off"
@@ -633,17 +765,30 @@ automation:
         to: "off"
         for: "00:15:00"
         id: eva
-    variables:
-      arm_boolean: "input_boolean.door_lock_{{ trigger.id }}_armed"
-      ble_text_entity: "input_text.door_lock_{{ trigger.id }}_ble_sensors"
+      # Сброс при реальном закрытии замка (не при рестарте HA! гасит только тех, кто реально на Wi-Fi или у двери)
+      - platform: state
+        entity_id: lock.sherlock_m1
+        not_from:
+          - "unknown"
+          - "unavailable"
+        to: "locked"
+        id: all_present
     action:
-      - action: input_boolean.turn_off
-        target:
-          entity_id: "{{ arm_boolean }}"
-      - action: script.door_lock_refresh_stationary_ble_ignore
-        data:
-          ble_list_entity: "{{ ble_text_entity }}"
-          mode_op: "remove"
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'all_present' }}"
+        then:
+          - action: script.door_lock_disarm_present_members
+            data:
+              strict_indoor_only: true
+        else:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: "input_boolean.door_lock_{{ trigger.id }}_armed"
+          - action: script.door_lock_refresh_stationary_ble_ignore
+            data:
+              ble_list_entity: "input_text.door_lock_{{ trigger.id }}_ble_sensors"
+              mode_op: "remove"
 
   - id: "Замок двери: тихий опрос Wi-Fi и GPS при выходе за дверь"
     alias: door_lock_poll_phone_on_door_exit
@@ -654,6 +799,9 @@ automation:
     trigger:
       - platform: state
         entity_id: lock.sherlock_m1
+        not_from:
+          - "unknown"
+          - "unavailable"
         to: "locked"
     action:
       - repeat:
@@ -701,8 +849,10 @@ automation:
     alias: door_lock_auto_unlock_on_arrival
     description: >
       Открывает Xiaomi Sherlock M1 один раз при подходе взведённого участника к WT32-ETH01
-      и сразу снимает взвод, исключая повторные срабатывания изнутри квартиры.
-    mode: single
+      и атомарно снимает взводы всех присутствующих/пришедших вместе участников (mode: queued;
+      cooldown и armed перечитываются вживую внутри action уже ПОСЛЕ выхода из очереди).
+    mode: queued
+    max: 10
     trigger:
       - platform: state
         entity_id: sensor.door_lock_approaching_member
@@ -710,16 +860,25 @@ automation:
           - "zap"
           - "masy"
           - "eva"
+      - platform: state
+        entity_id:
+          - binary_sensor.kvartira_person_occupancy
+          - binary_sensor.delivery_zone_person_occupancy
+        to: "on"
     variables:
-      member: "{{ trigger.to_state.state }}"
-      arm_boolean: "input_boolean.door_lock_{{ member }}_armed"
-      ble_text_entity: "input_text.door_lock_{{ member }}_ble_sensors"
-      cooldown_sec: "{{ states('input_number.door_lock_unlock_cooldown_sec') | int(90) }}"
-      last_ts: "{{ as_timestamp(states('input_datetime.door_lock_last_auto_unlock'), 0) }}"
+      member: >
+        {% if trigger.entity_id == 'sensor.door_lock_approaching_member' %}
+          {{ trigger.to_state.state }}
+        {% else %}
+          {{ states('sensor.door_lock_approaching_member') }}
+        {% endif %}
     condition:
       - condition: state
         entity_id: input_boolean.door_lock_auto_unlock_enabled
         state: "on"
+      - condition: template
+        alias: "Есть валидный подходящий участник"
+        value_template: "{{ member in ['zap', 'masy', 'eva'] }}"
       - condition: template
         alias: "Замок доступен в Home Assistant"
         value_template: "{{ states('lock.sherlock_m1') != 'unavailable' }}"
@@ -734,45 +893,48 @@ automation:
                or (as_timestamp(now()) - as_timestamp(states.binary_sensor.kvartira_person_occupancy.last_changed, 0)) <= 45 }}
           {% endif %}
     action:
-      # Сначала снимаем взвод участника (даже если двое пришли вместе и сработал cooldown, оба флага гаснут у двери)
-      - action: input_boolean.turn_off
-        target:
-          entity_id: "{{ arm_boolean }}"
-      - action: script.door_lock_refresh_stationary_ble_ignore
-        data:
-          ble_list_entity: "{{ ble_text_entity }}"
-          mode_op: "remove"
-      # Если замок уже открывается, открылся < 30 с назад или действует cooldown (второй человек из пары) — мотор повторно не крутим
+      # Перечитываем актуальные armed и cooldown ВЖИВУЮ после выхода из очереди (исключает устаревший last_ts в mode: queued!)
       - if:
           - condition: template
-            alias: "Прошёл cooldown и замок сейчас не открывается и не был открыт только что (< 30 с)"
-            value_template: >
-              {% set st = states('lock.sherlock_m1') %}
-              {% set age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
-              {{ (as_timestamp(now()) - last_ts) >= cooldown_sec
-                 and st not in ['unlocking', 'locking', 'unavailable']
-                 and not (st == 'unlocked' and age < 30) }}
+            alias: "Участник всё ещё взведён на момент реального выполнения"
+            value_template: "{{ is_state('input_boolean.door_lock_' ~ member ~ '_armed', 'on') }}"
         then:
-          - action: input_datetime.set_datetime
-            target:
-              entity_id: input_datetime.door_lock_last_auto_unlock
+          - action: script.door_lock_disarm_present_members
             data:
-              datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
-          - action: lock.unlock
-            target:
-              entity_id: lock.sherlock_m1
+              primary_member: "{{ member }}"
           - if:
-              - condition: state
-                entity_id: input_boolean.door_lock_notify_on_auto_unlock
-                state: "on"
+              - condition: template
+                alias: "Живой cooldown прошёл и замок не занят / не открывался < 30 с назад"
+                value_template: >
+                  {% set live_cd = states('input_number.door_lock_unlock_cooldown_sec') | int(90) %}
+                  {% set live_last = as_timestamp(states('input_datetime.door_lock_last_auto_unlock'), 0) %}
+                  {% set st = states('lock.sherlock_m1') %}
+                  {% set age = as_timestamp(now()) - as_timestamp(states.lock.sherlock_m1.last_changed, 0) %}
+                  {{ (as_timestamp(now()) - live_last) >= live_cd
+                     and st not in ['unlocking', 'locking', 'unavailable']
+                     and not (st == 'unlocked' and age < 30) }}
             then:
-              - action: script.notify_dispatch
-                continue_on_error: true
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.door_lock_last_auto_unlock
                 data:
-                  level: p3_info
-                  title: "Входная дверь открыта"
-                  message: "Автооткрытие замка Sherlock M1 по приближению BLE ({{ member }})."
-                  tag: "door_lock_auto_unlock"
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+              - action: lock.unlock
+                target:
+                  entity_id: lock.sherlock_m1
+              - action: script.door_lock_disarm_present_members
+              - if:
+                  - condition: state
+                    entity_id: input_boolean.door_lock_notify_on_auto_unlock
+                    state: "on"
+                then:
+                  - action: script.notify_dispatch
+                    continue_on_error: true
+                    data:
+                      level: p3_info
+                      title: "Входная дверь открыта"
+                      message: "Автооткрытие замка Sherlock M1 по приближению BLE ({{ member }})."
+                      tag: "door_lock_auto_unlock"
 
   - id: "Замок двери: открытие с Bluetooth-кнопки iTag"
     alias: door_lock_ble_button_unlock
@@ -791,6 +953,7 @@ automation:
           - event.itag_ff0622300437_button
         not_from:
           - "unavailable"
+          - "unknown"
         not_to:
           - "unavailable"
           - "unknown"
@@ -832,26 +995,7 @@ automation:
             target:
               entity_id: lock.sherlock_m1
         else:
-          - repeat:
-              for_each:
-                - "zap"
-                - "masy"
-                - "eva"
-              sequence:
-                - if:
-                    - condition: template
-                      value_template: >
-                        {{ is_state('input_boolean.door_lock_' ~ repeat.item ~ '_armed', 'on')
-                           and (is_state('binary_sensor.door_lock_' ~ repeat.item ~ '_away', 'off')
-                                or is_state('sensor.door_lock_approaching_member', repeat.item)) }}
-                  then:
-                    - action: input_boolean.turn_off
-                      target:
-                        entity_id: "input_boolean.door_lock_{{ repeat.item }}_armed"
-                    - action: script.door_lock_refresh_stationary_ble_ignore
-                      data:
-                        ble_list_entity: "input_text.door_lock_{{ repeat.item }}_ble_sensors"
-                        mode_op: "remove"
+          - action: script.door_lock_disarm_present_members
           - action: lock.unlock
             continue_on_error: true
             target:
