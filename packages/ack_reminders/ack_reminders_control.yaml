@@ -1450,7 +1450,6 @@ automation:
                       'outgoing_reply': 'ответ в чате',
                       'owner_reaction': 'реакция в чате',
                       'forum_topic_read': 'прочтение темы в чате',
-                      'triage_pickup': 'взято в работу ассистентом',
                       'bot_ack': 'подтверждено в триаж-боте',
                       'bot_approve': 'подтверждено выполнение в боте',
                       'bot_ignore': 'скрыто в триаж-боте',
@@ -1474,7 +1473,7 @@ automation:
                   remaining_csv: "{{ remaining_list | join(',') }}"
               - if:
                   - condition: template
-                    value_template: "{{ is_state('input_boolean.ack_tg_active', 'on') and chat_matched }}"
+                    value_template: "{{ is_state('input_boolean.ack_tg_active', 'on') and chat_matched and reason_raw != 'triage_pickup' }}"
                 then:
                   - if:
                       - condition: template
