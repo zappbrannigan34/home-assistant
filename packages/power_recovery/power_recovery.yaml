@@ -1,0 +1,131 @@
+# package: power_recovery
+# Version: 1.0.0
+# Last Updated: 2026-12-08
+# Purpose: Отказоустойчивое восстановление после отключения электропитания и холодного старта HA:
+#          1) отказоустойчивая группа штор комнаты Зап (cover.curtain_zap_group);
+#          2) автоматическая догрузка застрявших в setup_retry локальных интеграций (WLED, Shelly EM, Canon IPP);
+#          3) однократный диагностический отчёт в Telegram о не вышедших на связь штатных 220В/сетевых приборах.
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  GROUPED COVERS (отказоустойчивая группа штор комнаты Зап)
+# ──────────────────────────────────────────────────────────────────────────────
+
+cover:
+  - platform: group
+    name: "Curtain Zap Group"
+    unique_id: curtain_zap_group
+    entities:
+      - cover.curtain_zap_left
+      - cover.curtain_zap_back
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  AUTOMATIONS (догрузка интеграций и пост-загрузочный отчёт)
+# ──────────────────────────────────────────────────────────────────────────────
+
+automation:
+  - id: "Восстановление питания: автодогрузка интеграций после старта HA"
+    alias: power_recovery_reload_integrations
+    description: >-
+      После холодного старта HA выполняет 3 контрольные проверки (1м45с, +2м15с, +5м00с)
+      и точечно перезагружает config entry для WLED, Shelly EM и Canon IPP,
+      только если соответствующая сущность остаётся в состоянии unavailable.
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - repeat:
+          for_each:
+            - "00:01:45"
+            - "00:02:15"
+            - "00:05:00"
+          sequence:
+            - delay: "{{ repeat.item }}"
+            - repeat:
+                for_each:
+                  - light.wled
+                  - switch.rozetki
+                  - sensor.canon_bx110_series
+                sequence:
+                  - variables:
+                      target_entity: "{{ repeat.item }}"
+                      target_entry_id: "{{ config_entry_id(repeat.item) }}"
+                  - if:
+                      - condition: template
+                        value_template: >-
+                          {{ is_state(target_entity, 'unavailable')
+                             and target_entry_id not in [none, 'None', ''] }}
+                    then:
+                      - action: homeassistant.reload_config_entry
+                        continue_on_error: true
+                        data:
+                          entry_id: "{{ target_entry_id }}"
+
+  - id: "Восстановление питания: диагностический отчёт после старта HA"
+    alias: power_recovery_post_boot_report
+    description: >-
+      Через 4м15с после старта HA проверяет 27 активных штатных 220В/сетевых устройств
+      и при наличии недоступных отправляет одно тихое сообщение через script.notify_dispatch (p2_maintenance).
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - delay: "00:04:15"
+      - variables:
+          monitored_devices:
+            # Освещение и щиток
+            light.wled: "Зап: лента WLED"
+            light.smartlight: "Масяня: люстра"
+            light.wiz_tunable_white_a3605d: "Ева: свет"
+            light.wiz_tunable_white_a3437f: "Кухня: свет"
+            light.wiz_tunable_white_a347d1: "Прихожая: свет"
+            light.light_corridor: "Коридор: свет"
+            light.light_bathroom: "Ванная: свет"
+            switch.smart_din_rail_meter_at4p_socket_1: "Щиток: ввод AT4P"
+            switch.rozetki: "Щиток: счётчик Shelly EM"
+            switch.rozetka2: "Кухня: розетка 2 (гирлянда)"
+            switch.rozetka3: "Кухня: светильник стол"
+            switch.rozetka5: "Кухня: светильник мойка"
+            switch.wsp_socket_1: "Розетка WSP"
+            # Шторы, окна и замок
+            cover.curtain_zap_left: "Зап: штора слева"
+            cover.curtain_zap_back: "Зап: штора сзади"
+            cover.curtain_masy: "Масяня: шторы"
+            cover.drivent_zap_left_driventokonnyi_privod: "Зап: окно слева"
+            cover.drivent_zap_back_driventokonnyi_privod: "Зап: окно сзади"
+            cover.drivent_eva_driventokonnyi_privod: "Ева: окно"
+            lock.sherlock_m1: "Прихожая: замок Sherlock M1"
+            # Климат, вода и мосты
+            binary_sensor.zigbee2mqtt_bridge_connection_state: "Мост Zigbee2MQTT"
+            sensor.sensor_zap_co2: "Зап: мультисенсор Wirenboard"
+            sensor.sensor_eva_co2: "Ева: мультисенсор Wirenboard"
+            humidifier.humidifier_puh_9105_puh_2709_humidifier: "Ева: увлажнитель Polaris"
+            humidifier.humidifier_puh_9105_puh_2709_humidifier_2: "Зап: увлажнитель Polaris"
+            switch.watervalve_hot: "Кран ГВС"
+            switch.watervalve_cold: "Кран ХВС"
+          missing: >-
+            {% set ns = namespace(items=[]) %}
+            {% for ent, label in monitored_devices.items() %}
+              {% set st = states(ent) %}
+              {% if st in ['unavailable', 'unknown']
+                    or (ent == 'binary_sensor.zigbee2mqtt_bridge_connection_state' and st == 'off') %}
+                {% set ns.items = ns.items + ['• ' ~ label ~ ' (' ~ st ~ ')'] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.items }}
+      - if:
+          - condition: template
+            value_template: "{{ (missing | count) > 0 }}"
+        then:
+          - action: script.notify_dispatch
+            continue_on_error: true
+            data:
+              level: p2_maintenance
+              tag: power_recovery_post_boot
+              title: "⚡ Проверка после старта HA: не на связи ({{ missing | count }})"
+              message: |-
+                Не вышли на связь после запуска Home Assistant:
+                {{ missing | join('\n') }}
+
+                Подсказка: проверьте питание/автоматы и при необходимости переподключите эти устройства к сети 220В.
