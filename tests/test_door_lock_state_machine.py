@@ -26,6 +26,7 @@ import yaml
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE_YAML = REPO_ROOT / "packages" / "door_lock" / "door_lock_control.yaml"
 SCRATCH_SIM_DIR = pathlib.Path(r"C:\Users\zap\.gemini\antigravity\scratch\door_lock_sim")
+SCRATCH_SIM_6D_DIR = pathlib.Path(r"C:\Users\zap\.gemini\antigravity\scratch\door_lock_sim_6d")
 
 HOME_LAT = 55.86089456342715
 HOME_LON = 37.5423350930214
@@ -60,7 +61,7 @@ class StateObj:
 
 
 class StatesProxy:
-    """Mimics Home Assistant's Jinja `states` object (`states('eid')`, `states.domain.obj`, `'eid' in states`)."""
+    """Mimics real HA Core AllStates: `eid in states` is False for entity_ids (checks domains only); `states[eid]` returns StateObj | None."""
 
     def __init__(self, store: dict[str, StateObj]):
         self._store = store
@@ -69,11 +70,11 @@ class StatesProxy:
         obj = self._store.get(entity_id)
         return obj.state if obj is not None else "unknown"
 
-    def __contains__(self, entity_id: str) -> bool:
-        return entity_id in self._store
+    def __contains__(self, domain_name: str) -> bool:
+        return any(k.startswith(domain_name + ".") for k in self._store)
 
-    def __getitem__(self, entity_id: str) -> StateObj:
-        return self._store[entity_id]
+    def __getitem__(self, entity_id: str) -> StateObj | None:
+        return self._store.get(entity_id)
 
     def __getattr__(self, domain: str):
         return _DomainProxy(self._store, domain)
@@ -84,9 +85,9 @@ class _DomainProxy:
         self._store = store
         self._domain = domain
 
-    def __getattr__(self, obj_id: str) -> StateObj:
+    def __getattr__(self, obj_id: str) -> StateObj | None:
         eid = f"{self._domain}.{obj_id}"
-        return self._store.get(eid, StateObj(eid, "unknown"))
+        return self._store.get(eid)
 
 
 class HASimulator:
@@ -157,6 +158,10 @@ class HASimulator:
             ("input_text.door_lock_eva_ble_sensors", "sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", {}),
             ("input_text.door_lock_stationary_ble_ignore", "", {}),
             ("input_datetime.door_lock_last_auto_unlock", "2026-12-01 00:00:00", {}),
+            ("input_datetime.door_lock_zap_last_arrival", "unknown", {}),
+            ("input_datetime.door_lock_masy_last_arrival", "unknown", {}),
+            ("input_datetime.door_lock_eva_last_arrival", "unknown", {}),
+            ("input_datetime.door_lock_last_exterior_activity", "unknown", {}),
             ("person.zap", "home", {}),
             ("person.masy", "home", {}),
             ("person.eva", "home", {}),
@@ -176,6 +181,7 @@ class HASimulator:
             ("binary_sensor.door_lock_masy_away", "off", {}),
             ("binary_sensor.door_lock_eva_away", "off", {}),
             ("sensor.door_lock_approaching_member", "none", {}),
+            ("binary_sensor.kvartira_motion", "off", {}),
             ("binary_sensor.kvartira_person_occupancy", "off", {}),
             ("binary_sensor.delivery_zone_person_occupancy", "off", {}),
             ("binary_sensor.wt32_eth01_bluetooth_proxy_knopka_itag_sviaz", "on", {}),
@@ -353,6 +359,11 @@ class HASimulator:
         arm_eid = f"input_boolean.door_lock_{member}_armed"
         if self.store[arm_eid].state == "on":
             self.set_state(arm_eid, "off", eval_automations=False)
+            self.set_state(
+                f"input_datetime.door_lock_{member}_last_arrival",
+                self.now_dt.astimezone(MSK).strftime("%Y-%m-%d %H:%M:%S"),
+                eval_automations=False,
+            )
             self._refresh_stationary_ble(member, "remove")
             self.events_log.append((self.now_dt, f"DISARM({reason})", member))
             self._recompute_templates()
@@ -384,7 +395,7 @@ class HASimulator:
                 if self.store[cond["entity_id"]].state != cond["state"]:
                     return
             elif cond["condition"] == "template":
-                if self.render(cond["value_template"], {"member": member}).lower() != "true":
+                if self.render(cond["value_template"], {"member": member, "trigger": {"entity_id": trig_eid}}).lower() != "true":
                     return
         if self.arrival_busy_until is not None and self.now_dt < self.arrival_busy_until:
             if len(self.arrival_queue) < 10:
@@ -398,13 +409,17 @@ class HASimulator:
         if self.render(outer_if["if"][0]["value_template"], {"member": member}).lower() != "true":
             return
 
-        # Step 1: atomic disarm of present members
-        self._run_disarm_present_members(primary_member=member)
+        # Render live variables after dequeue (matches exact v2.1.0 YAML!)
+        vars_cfg = outer_if["then"][0]["variables"]
+        ctx = {"member": member}
+        for k in ("live_cd", "live_last", "lock_st", "lock_age", "can_spin", "just_unlocked"):
+            ctx[k] = self.render(vars_cfg[k], ctx)
 
-        # Step 2: check LIVE cooldown + lock state inside action (after dequeue!)
-        inner_if = outer_if["then"][1]
-        can_spin = self.render(inner_if["if"][0]["value_template"], {"member": member}).lower() == "true"
+        can_spin = ctx["can_spin"].lower() == "true"
+        just_unlocked = ctx["just_unlocked"].lower() == "true"
+
         if can_spin:
+            self._run_disarm_present_members(primary_member=member)
             self.set_state(
                 "input_datetime.door_lock_last_auto_unlock",
                 self.now_dt.astimezone(MSK).strftime("%Y-%m-%d %H:%M:%S"),
@@ -416,6 +431,8 @@ class HASimulator:
             self.arrival_busy_until = self.lock_busy_until
             self.unlock_calls.append((self.now_dt, member))
             self.events_log.append((self.now_dt, "AUTO_UNLOCK", member))
+        elif just_unlocked:
+            self._run_disarm_present_members(primary_member=member)
 
     def _recompute_templates(self):
         # 1. Recompute away sensors
@@ -470,10 +487,39 @@ class HASimulator:
                         self._enqueue_or_run_arrival(next_app)
 
     def _evaluate_step(self, changed_eid: str, old_state: str | None, new_state: str):
+        # Mirror automation.door_lock_track_exterior_activity
+        if changed_eid in (
+            "binary_sensor.kvartira_motion",
+            "binary_sensor.kvartira_person_occupancy",
+            "binary_sensor.delivery_zone_person_occupancy",
+        ) and old_state == "off" and new_state == "on":
+            self.set_state(
+                "input_datetime.door_lock_last_exterior_activity",
+                self.now_dt.astimezone(MSK).strftime("%Y-%m-%d %H:%M:%S"),
+                eval_automations=False,
+            )
+        elif changed_eid == "binary_sensor.kvartira_motion" and old_state == "on" and new_state == "off":
+            prev_ext = self.store.get("input_datetime.door_lock_last_exterior_activity")
+            # Track motion_end only if motion lasted >= 65s
+            if hasattr(self, "_motion_on_ts") and self._motion_on_ts is not None:
+                if (self.now_dt - self._motion_on_ts).total_seconds() >= 65:
+                    self.set_state(
+                        "input_datetime.door_lock_last_exterior_activity",
+                        self.now_dt.astimezone(MSK).strftime("%Y-%m-%d %H:%M:%S"),
+                        eval_automations=False,
+                    )
+            self._motion_on_ts = None
+        if changed_eid == "binary_sensor.kvartira_motion" and new_state == "on" and old_state != "on":
+            self._motion_on_ts = self.now_dt
+
         if changed_eid == "lock.sherlock_m1" and new_state == "locked" and old_state not in (None, "unknown", "unavailable"):
             self._run_disarm_present_members(strict_indoor_only=True)
         self._recompute_templates()
-        if changed_eid in ("binary_sensor.kvartira_person_occupancy", "binary_sensor.delivery_zone_person_occupancy") and new_state == "on":
+        if changed_eid in (
+            "binary_sensor.kvartira_motion",
+            "binary_sensor.kvartira_person_occupancy",
+            "binary_sensor.delivery_zone_person_occupancy",
+        ) and new_state == "on":
             cur_app = self.store["sensor.door_lock_approaching_member"].state
             if cur_app in ("zap", "masy", "eva"):
                 self._enqueue_or_run_arrival(cur_app, trig_eid=changed_eid)
@@ -571,8 +617,9 @@ class TestDoorLockStateMachine(unittest.TestCase):
         sim.set_state("sensor.zapphone_wi_fi_connection_2", "<not connected>")
         sim.advance_to(sim.now_dt + datetime.timedelta(minutes=3))
         self.assertEqual(sim.store["input_boolean.door_lock_zap_armed"].state, "on")
-        # Return 25 min later -> Bermuda sees 5.8m
+        # Return 25 min later -> exterior camera sees person + Bermuda sees 5.8m
         sim.advance_to(sim.now_dt + datetime.timedelta(minutes=25))
+        sim.set_state("binary_sensor.kvartira_motion", "on")
         sim.set_state("sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance", "5.8")
         self.assertEqual(len(sim.unlock_calls), 1)
         self.assertEqual(sim.unlock_calls[0][1], "zap")
@@ -624,7 +671,8 @@ class TestDoorLockStateMachine(unittest.TestCase):
         self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "on")
         self.assertEqual(sim.store["input_boolean.door_lock_eva_armed"].state, "on")
 
-        # 08:32:46 masy hits 3.2m -> starts 10s unlock!
+        # 08:32:46 masy hits 3.2m on exterior landing -> starts 10s unlock!
+        sim.set_state("binary_sensor.kvartira_motion", "on")
         sim.set_state("person.masy", "home")
         sim.set_state("person.eva", "home")
         sim.set_state("sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance", "3.2")
@@ -664,6 +712,7 @@ class TestDoorLockStateMachine(unittest.TestCase):
         sim.advance_to(sim.now_dt + datetime.timedelta(seconds=20))
         # Still armed because 3-minute Wi-Fi settled timer hasn't expired!
         self.assertEqual(sim.store["input_boolean.door_lock_eva_armed"].state, "on")
+        sim.set_state("binary_sensor.kvartira_motion", "on")
         sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "4.5")
         self.assertEqual(len(sim.unlock_calls), 1)
 
@@ -813,6 +862,7 @@ class TestDoorLockStateMachine(unittest.TestCase):
             sim.set_state(w_e, "<not connected>")
         sim.advance_to(sim.now_dt + datetime.timedelta(minutes=3))
         # Force both already at door in same tick; lock unlocks for masy, queues eva
+        sim.set_state("binary_sensor.kvartira_motion", "on")
         sim.set_state("sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance", "3.0")
         sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "4.0")
         sim.advance_to(sim.now_dt + datetime.timedelta(seconds=15))
@@ -839,8 +889,10 @@ class TestDoorLockStateMachine(unittest.TestCase):
         self.assertEqual(sim.store["input_boolean.door_lock_zap_armed"].state, "off")
 
     def test_16_ha_schema_no_templated_entity_id_in_triggers_or_waits(self):
-        """HA Core rejects Jinja templates inside trigger/wait_for_trigger entity_id at automation setup time."""
-        cfg = yaml.safe_load(PACKAGE_YAML.read_text(encoding="utf-8"))
+        """HA Core rejects Jinja templates in trigger/wait_for_trigger entity_id AND `'eid' in states` is always False!"""
+        raw_text = PACKAGE_YAML.read_text(encoding="utf-8")
+        self.assertNotIn(" in states", raw_text, "Real HA AllStates.__contains__ checks domains only! Use `states[eid] is not none`.")
+        cfg = yaml.safe_load(raw_text)
 
         def walk(node, path=""):
             if isinstance(node, dict):
@@ -860,6 +912,310 @@ class TestDoorLockStateMachine(unittest.TestCase):
                     walk(v, f"{path}[{idx}]")
 
         walk(cfg)
+
+    def test_17_stale_eva_tracker_1641_to_1801_zero_false_arms_and_unlocks(self):
+        """Exact replay of 2026-12-10 16:41-18:01 incident: Eva arrives home, Companion App frozen at 16:11 not_home."""
+        sim = HASimulator(start_time=datetime.datetime(2026, 12, 10, 13, 11, 57, tzinfo=datetime.timezone.utc))  # 16:11:57 MSK
+        lat, lon = offset_latlon(380.4)
+        sim.set_state("person.eva", "not_home", eval_automations=False)
+        sim.set_state("device_tracker.eva", "not_home", {"latitude": lat, "longitude": lon, "gps_accuracy": 28.0}, eval_automations=False)
+        sim.set_state("sensor.eva_wi_fi_connection", "<not connected>", eval_automations=False)
+        sim.set_state("binary_sensor.door_lock_eva_away", "on", eval_automations=False)
+        sim.set_state("input_boolean.door_lock_eva_armed", "on", eval_automations=False)
+
+        # 16:41:33 Eva physically arrives home (BLE + exterior camera motion); phone NEVER sends GPS/Wi-Fi update!
+        sim.advance_to(datetime.datetime(2026, 12, 10, 13, 41, 33, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_motion", "on")
+        sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "7.9")
+        self.assertEqual(len(sim.unlock_calls), 1)
+        self.assertEqual(sim.store["input_boolean.door_lock_eva_armed"].state, "off")
+
+        # 16:42:15 Camera turns off (normal 42s cooldown after entry)
+        sim.advance_to(datetime.datetime(2026, 12, 10, 13, 42, 15, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_motion", "off")
+
+        # 16:46:24..18:01:23 Eva walks repeatedly between far bedroom (BLE unknown > 5 min) and corridor (4.3m)
+        for minute_drop, minute_back in [(46, 63), (65, 72), (82, 87), (105, 114), (118, 121)]:
+            t_drop = datetime.datetime(2026, 12, 10, 13, 0, 0, tzinfo=datetime.timezone.utc) + datetime.timedelta(minutes=minute_drop)
+            t_back = datetime.datetime(2026, 12, 10, 13, 0, 0, tzinfo=datetime.timezone.utc) + datetime.timedelta(minutes=minute_back)
+            sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "unknown", ts=t_drop)
+            sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "4.3", ts=t_back)
+
+        # ZERO false arms and ZERO extra unlocks!
+        self.assertEqual(sim.arm_events, [])
+        self.assertEqual(len(sim.unlock_calls), 1)
+
+    def test_18_zap_6am_gps_spoofing_with_wifi_off_blocked_by_exterior_gate(self):
+        """Exact replay of 2026-12-06 06:46: Wi-Fi OFF + Moscow GPS spoofing 15km (acc=4m) while asleep."""
+        sim = HASimulator(start_time=datetime.datetime(2026, 12, 6, 3, 40, 0, tzinfo=datetime.timezone.utc))
+        # Zap arrived at 01:56 MSK, Wi-Fi turned off manually
+        sim.set_state("input_datetime.door_lock_zap_last_arrival", "2026-12-06 01:56:24", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_last_exterior_activity", "2026-12-06 01:56:24", eval_automations=False)
+        sim.set_state("binary_sensor.zapphone_wi_fi_state_2", "off", eval_automations=False)
+        sim.set_state("sensor.zapphone_wi_fi_connection_2", "<not connected>", eval_automations=False)
+
+        # 06:46:09 Moscow REB teleports GPS 15km away with acc=4.0m (no exterior door motion!)
+        lat, lon = offset_latlon(15071.0)
+        sim.advance_to(datetime.datetime(2026, 12, 6, 3, 46, 9, tzinfo=datetime.timezone.utc))
+        sim.set_state("person.zap", "not_home")
+        sim.set_state("device_tracker.zapphone_2", "not_home", {"latitude": lat, "longitude": lon, "gps_accuracy": 4.0})
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=15))
+
+        # MUST NOT arm because nobody ever exited the front door!
+        self.assertEqual(sim.store["binary_sensor.door_lock_zap_away"].state, "off")
+        self.assertEqual(sim.store["input_boolean.door_lock_zap_armed"].state, "off")
+        self.assertEqual(sim.arm_events, [])
+
+    def test_19_quick_reexit_48s_after_arrival_arms_and_unlocks(self):
+        """Exact replay of 2026-12-04 14:55:00 -> 14:55:48 quick re-exit -> 15:08:40 return."""
+        sim = HASimulator(start_time=datetime.datetime(2026, 12, 4, 11, 54, 50, tzinfo=datetime.timezone.utc))
+        sim.set_state("person.masy", "home", eval_automations=False)
+        sim.set_state("device_tracker.masy_2", "home", eval_automations=False)
+        sim.set_state("sensor.masy_wi_fi_connection_2", "<not connected>", eval_automations=False)
+        sim.set_state("binary_sensor.door_lock_masy_away", "on", eval_automations=False)
+        sim.set_state("input_boolean.door_lock_masy_armed", "on", eval_automations=False)
+
+        # 14:55:00 Masy arrives
+        sim.advance_to(datetime.datetime(2026, 12, 4, 11, 55, 0, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_motion", "on")
+        sim.set_state("sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance", "4.0")
+        self.assertEqual(len(sim.unlock_calls), 1)
+        self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "off")
+
+        # 14:55:48 (+48s) Masy walks right back out -> person_occupancy -> on, motion stays on until 14:56:26
+        sim.advance_to(datetime.datetime(2026, 12, 4, 11, 55, 48, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_person_occupancy", "on")
+        sim.advance_to(datetime.datetime(2026, 12, 4, 11, 55, 52, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_person_occupancy", "off")
+        sim.advance_to(datetime.datetime(2026, 12, 4, 11, 56, 20, tzinfo=datetime.timezone.utc))
+        sim.set_state("sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance", "unknown")
+        sim.advance_to(datetime.datetime(2026, 12, 4, 11, 56, 26, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_motion", "off")
+
+        # 14:58:25 (>2 min) -> MUST arm!
+        sim.advance_to(datetime.datetime(2026, 12, 4, 11, 58, 25, tzinfo=datetime.timezone.utc))
+        self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "on")
+
+        # 15:08:40 returns (BLE 3s before motion!) -> MUST unlock cleanly!
+        sim.advance_to(datetime.datetime(2026, 12, 4, 12, 8, 40, tzinfo=datetime.timezone.utc))
+        sim.set_state("sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance", "5.0")
+        self.assertEqual(len(sim.unlock_calls), 1)  # waiting for exterior camera
+        sim.advance_to(datetime.datetime(2026, 12, 4, 12, 8, 43, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_motion", "on")
+        self.assertEqual(len(sim.unlock_calls), 2)
+
+    def test_20_ble_before_camera_unlocks_instantly_on_kvartira_motion(self):
+        """BLE detects person in elevator 3s before kvartira_motion -> zero deadlock, instant unlock on motion."""
+        sim = HASimulator()
+        sim.set_state("person.masy", "not_home")
+        sim.set_state("device_tracker.masy_2", "not_home")
+        sim.set_state("sensor.masy_wi_fi_connection_2", "<not connected>")
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=3))
+        self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "on")
+        # BLE hits first (elevator), camera still off -> does NOT unlock AND does NOT disarm!
+        sim.set_state("sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance", "6.0")
+        self.assertEqual(len(sim.unlock_calls), 0)
+        self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "on")
+        # 3s later steps onto landing -> kvartira_motion -> on -> INSTANT UNLOCK!
+        sim.advance_to(sim.now_dt + datetime.timedelta(seconds=3))
+        sim.set_state("binary_sensor.kvartira_motion", "on")
+        self.assertEqual(len(sim.unlock_calls), 1)
+        self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "off")
+
+    def test_21_camera_offline_fails_open_while_stale_guard_stays_active(self):
+        """If Frigate camera goes unavailable, real arrival still unlocks (fail-open), stale tracker still blocked!"""
+        sim = HASimulator()
+        sim.set_state("binary_sensor.kvartira_motion", "unavailable")
+        sim.set_state("person.zap", "not_home")
+        sim.set_state("device_tracker.zapphone_2", "not_home")
+        sim.set_state("sensor.zapphone_wi_fi_connection_2", "<not connected>")
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=3))
+        self.assertEqual(sim.store["input_boolean.door_lock_zap_armed"].state, "on")
+        # Returns with camera still unavailable -> fail-open unlocks!
+        sim.set_state("sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance", "4.0")
+        self.assertEqual(len(sim.unlock_calls), 1)
+        # Now phone tracker is stale (older than last_arrival) -> walking to bedroom MUST NOT re-arm!
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=2))
+        sim.set_state("sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance", "unknown")
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=5))
+        self.assertEqual(sim.store["input_boolean.door_lock_zap_armed"].state, "off")
+
+    def test_22_ha_restart_while_away_preserves_armed_and_while_home_blocks_stale(self):
+        """HA restart at 13:00 preserves armed away member (school/work) AND blocks home stale member."""
+        sim = HASimulator(start_time=datetime.datetime(2026, 12, 10, 10, 0, 0, tzinfo=datetime.timezone.utc))  # 13:00 MSK
+        # Simulate HA boot: masy is at work (armed=on since 07:56, last_ext=07:45 = 5h ago!)
+        sim.set_state("input_boolean.door_lock_masy_armed", "on", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_masy_last_arrival", "2026-12-09 18:58:14", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_last_exterior_activity", "2026-12-10 07:45:00", eval_automations=False)
+        sim.set_state("person.masy", "not_home", eval_automations=False)
+        sim.set_state("device_tracker.masy_2", "not_home", eval_automations=False)
+        sim.set_state("sensor.masy_wi_fi_connection_2", "<not connected>", eval_automations=False)
+        sim.set_state("binary_sensor.door_lock_masy_away", "unknown", eval_automations=False)
+        # Meanwhile eva is home (armed=off, arrived 12:00) with stale not_home restored at boot
+        sim.set_state("input_boolean.door_lock_eva_armed", "off", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_eva_last_arrival", "2026-12-10 12:00:00", eval_automations=False)
+        sim.set_state("person.eva", "not_home", eval_automations=False)
+        sim.set_state("device_tracker.eva", "not_home", eval_automations=False)
+        sim.set_state("sensor.eva_wi_fi_connection", "<not connected>", eval_automations=False)
+
+        sim._recompute_templates()
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=20))
+        # Masy MUST stay away=on & armed=on! Eva MUST stay away=off & armed=off!
+        self.assertEqual(sim.store["binary_sensor.door_lock_masy_away"].state, "on")
+        self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "on")
+        self.assertEqual(sim.store["binary_sensor.door_lock_eva_away"].state, "off")
+        self.assertEqual(sim.store["input_boolean.door_lock_eva_armed"].state, "off")
+
+    def test_23_real_6day_home_assistant_replay(self):
+        """Replay ALL 6 days of real HA sensor history (2026-12-04 10:00 -> 2026-12-10 18:03 MSK, 71 MB)."""
+        if not SCRATCH_SIM_6D_DIR.exists():
+            self.skipTest("6-day scratch history files not present")
+        chunks = sorted(SCRATCH_SIM_6D_DIR.glob("chunk_*.json"))
+        if not chunks:
+            self.skipTest("6-day chunks not present")
+
+        # Input entities only (exclude derived entities so simulator computes v2.1.0 from scratch!)
+        input_eids = {
+            "person.zap", "person.masy", "person.eva",
+            "device_tracker.zapphone_2", "device_tracker.masy_2", "device_tracker.eva",
+            "sensor.zapphone_wi_fi_connection_2", "sensor.masy_wi_fi_connection_2", "sensor.eva_wi_fi_connection",
+            "binary_sensor.zapphone_wi_fi_state_2", "binary_sensor.masy_wi_fi_state_2", "binary_sensor.eva_wi_fi_state",
+            "sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance",
+            "sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance",
+            "sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance",
+            "binary_sensor.kvartira_motion",
+            "binary_sensor.kvartira_person_occupancy",
+            "binary_sensor.delivery_zone_person_occupancy",
+        }
+        start_replay = datetime.datetime(2026, 12, 4, 7, 0, 0, tzinfo=datetime.timezone.utc)
+        all_pts = []
+        seen = set()
+        for cp in chunks:
+            for series in json.loads(cp.read_text(encoding="utf-8")):
+                if not series:
+                    continue
+                eid = series[0]["entity_id"]
+                if eid not in input_eids:
+                    continue
+                for pt in series:
+                    ts_str = pt.get("last_updated") or pt["last_changed"]
+                    ts = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    if ts < start_replay:
+                        continue
+                    key = (ts, eid, pt["state"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    all_pts.append((ts, eid, pt["state"], pt.get("attributes", {})))
+
+        all_pts.sort(key=lambda x: x[0])
+        sim = HASimulator(start_time=start_replay)
+        # Initial state on 2026-12-04 10:00 MSK: all 3 home
+        sim.set_state("input_number.door_lock_home_gps_radius_m", "22.0", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_zap_last_arrival", "2026-12-04 08:32:00", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_masy_last_arrival", "2026-12-04 08:32:46", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_eva_last_arrival", "2026-12-04 08:32:46", eval_automations=False)
+        sim.set_state("input_datetime.door_lock_last_exterior_activity", "2026-12-04 08:32:50", eval_automations=False)
+
+        for ts, eid, st, attrs in all_pts:
+            sim.set_state(eid, st, attrs, ts=ts, eval_automations=True)
+
+        print("\n=== 6-DAY REAL REPLAY ARM EVENTS ===")
+        for ts, m in sim.arm_events:
+            print(f"  ARM:    {ts.astimezone(MSK).strftime('%m-%d %H:%M:%S')} | {m}")
+        print("=== 6-DAY REAL REPLAY AUTO-UNLOCK EVENTS ===")
+        for ts, m in sim.unlock_calls:
+            print(f"  UNLOCK: {ts.astimezone(MSK).strftime('%m-%d %H:%M:%S')} | {m}")
+
+        # 1. ZERO false unlocks on 2026-12-10 after 16:42 (the 5 eva indoor unlocks 17:03..18:01 MUST BE GONE!)
+        dec10_late = [
+            (ts.astimezone(MSK).strftime("%H:%M:%S"), m)
+            for ts, m in sim.unlock_calls
+            if ts >= datetime.datetime(2026, 12, 10, 13, 45, 0, tzinfo=datetime.timezone.utc)
+        ]
+        self.assertEqual(dec10_late, [], f"False indoor unlocks on Dec 10 evening: {dec10_late}")
+
+        # 2. ZERO false arms for eva on Dec 10 evening
+        eva_late_arms = [
+            ts.astimezone(MSK).strftime("%H:%M:%S")
+            for ts, m in sim.arm_events
+            if m == "eva" and ts >= datetime.datetime(2026, 12, 10, 13, 45, 0, tzinfo=datetime.timezone.utc)
+        ]
+        self.assertEqual(eva_late_arms, [], f"False eva arms on Dec 10 evening: {eva_late_arms}")
+
+        # 3. ZERO false morning/daytime arms for zap (Dec 6 06:48, Dec 8 06:11, Dec 9 06:44/10:57/12:42)!
+        zap_false_arms = [
+            ts.astimezone(MSK).strftime("%m-%d %H:%M")
+            for ts, m in sim.arm_events
+            if m == "zap" and (
+                (ts.astimezone(MSK).date() == datetime.date(2026, 12, 6) and ts.astimezone(MSK).hour < 12)
+                or (ts.astimezone(MSK).date() == datetime.date(2026, 12, 8) and ts.astimezone(MSK).hour < 12)
+                or (ts.astimezone(MSK).date() == datetime.date(2026, 12, 9) and ts.astimezone(MSK).hour < 15)
+            )
+        ]
+        self.assertEqual(zap_false_arms, [], f"False zap GPS-spoof/drift arms: {zap_false_arms}")
+
+        # 4. ALL real arrivals across 6 days MUST unlock (expect 16 distinct arrival episodes, including 12-10 16:41 eva!)
+        self.assertGreaterEqual(len(sim.unlock_calls), 16, f"Missed real arrivals! Got {len(sim.unlock_calls)}")
+
+    def test_24_neighbor_motion_after_bedroom_drop_never_arms_or_unlocks(self):
+        """Exact replay of Dec 10 16:46:24 bedroom BLE drop + 16:48:31 neighbor motion + 17:13 neighbor motion."""
+        sim = HASimulator(start_time=datetime.datetime(2026, 12, 10, 13, 11, 57, tzinfo=datetime.timezone.utc))
+        lat, lon = offset_latlon(380.4)
+        sim.set_state("person.eva", "not_home", eval_automations=False)
+        sim.set_state("device_tracker.eva", "not_home", {"latitude": lat, "longitude": lon, "gps_accuracy": 28.0}, eval_automations=False)
+        sim.set_state("sensor.eva_wi_fi_connection", "<not connected>", eval_automations=False)
+        sim.set_state("binary_sensor.door_lock_eva_away", "on", eval_automations=False)
+        sim.set_state("input_boolean.door_lock_eva_armed", "on", eval_automations=False)
+        # 16:41:33 Eva arrives home
+        sim.set_state("binary_sensor.kvartira_motion", "on", ts=datetime.datetime(2026, 12, 10, 13, 41, 33, tzinfo=datetime.timezone.utc))
+        sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "7.9")
+        self.assertEqual(len(sim.unlock_calls), 1)
+        sim.set_state("binary_sensor.kvartira_motion", "off", ts=datetime.datetime(2026, 12, 10, 13, 42, 15, tzinfo=datetime.timezone.utc))
+        # 16:46:24 Eva walks into far bedroom (BLE -> unknown)
+        sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "unknown", ts=datetime.datetime(2026, 12, 10, 13, 46, 24, tzinfo=datetime.timezone.utc))
+        # 16:48:31 (+127s later!) neighbor walks past outside -> MUST NOT arm Eva!
+        sim.set_state("binary_sensor.kvartira_motion", "on", ts=datetime.datetime(2026, 12, 10, 13, 48, 31, tzinfo=datetime.timezone.utc))
+        sim.set_state("binary_sensor.kvartira_motion", "off", ts=datetime.datetime(2026, 12, 10, 13, 49, 11, tzinfo=datetime.timezone.utc))
+        sim.advance_to(datetime.datetime(2026, 12, 10, 13, 55, 0, tzinfo=datetime.timezone.utc))
+        self.assertEqual(sim.store["input_boolean.door_lock_eva_armed"].state, "off")
+        # Even if Eva were somehow armed while already sitting at 5m for 50s, a neighbor at +50s MUST NOT unlock!
+        sim.set_state("input_boolean.door_lock_eva_armed", "on", eval_automations=False)
+        sim.set_state("sensor.bermuda_4fcfd8f4b17d4f89a7eaedbc7cbb23a2_100_40004_distance", "5.0", ts=datetime.datetime(2026, 12, 10, 14, 12, 7, tzinfo=datetime.timezone.utc))
+        self.assertEqual(len(sim.unlock_calls), 1)
+        sim.set_state("binary_sensor.kvartira_motion", "on", ts=datetime.datetime(2026, 12, 10, 14, 13, 0, tzinfo=datetime.timezone.utc))
+        self.assertEqual(len(sim.unlock_calls), 1)
+
+    def test_25_locking_or_cooldown_never_disarms_and_locks_out_resident(self):
+        """Adversarial CRITICAL #1: arriving while lock is 'locking' MUST NOT disarm resident without unlocking."""
+        sim = HASimulator()
+        sim.set_state("person.zap", "not_home")
+        sim.set_state("device_tracker.zapphone_2", "not_home")
+        sim.set_state("sensor.zapphone_wi_fi_connection_2", "<not connected>")
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=3))
+        self.assertEqual(sim.store["input_boolean.door_lock_zap_armed"].state, "on")
+        # Someone inside started locking the door right as zap arrives
+        sim.set_state("lock.sherlock_m1", "locking", eval_automations=False)
+        sim.set_state("binary_sensor.kvartira_motion", "on")
+        sim.set_state("sensor.bermuda_00bc3694fdca41ce9d22487a4d6aa93c_100_40004_distance", "4.0")
+        self.assertEqual(len(sim.unlock_calls), 0)
+        # Zap MUST STILL BE ARMED (not locked outside!)
+        self.assertEqual(sim.store["input_boolean.door_lock_zap_armed"].state, "on")
+
+    def test_26_lobby_pause_30s_before_person_occupancy_still_unlocks(self):
+        """Adversarial CRITICAL #2: pausing 30s in lobby at <=8m before stepping in front of camera still unlocks."""
+        sim = HASimulator()
+        sim.set_state("person.masy", "not_home")
+        sim.set_state("device_tracker.masy_2", "not_home")
+        sim.set_state("sensor.masy_wi_fi_connection_2", "<not connected>")
+        sim.advance_to(sim.now_dt + datetime.timedelta(minutes=3))
+        sim.set_state("sensor.bermuda_8779e4cd780b454fba48c48a719d242c_100_40004_distance", "6.0")
+        self.assertEqual(len(sim.unlock_calls), 0)
+        # Pauses 30s in elevator/lobby, then steps onto landing -> MUST unlock!
+        sim.advance_to(sim.now_dt + datetime.timedelta(seconds=30))
+        sim.set_state("binary_sensor.kvartira_motion", "on")
+        self.assertEqual(len(sim.unlock_calls), 1)
+        self.assertEqual(sim.store["input_boolean.door_lock_masy_armed"].state, "off")
 
 
 if __name__ == "__main__":
