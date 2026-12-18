@@ -12,13 +12,13 @@
    - Создаёт единый термостат комнаты `climate.heating_zap` с шагом `0.5 °C` и пресетом по умолчанию **`Comfort = 25.0 °C`** (`Eco = 22.0 °C`, `Boost = 26.5 °C`, `Frost = 15.0 °C`).
    - Источник температуры комнаты: `sensor.sensor_zap_temperature` (уличная температура: `sensor.yandex_pogoda_temperature`).
    - Управляемые устройства: `climate.radiator_back_zap` и `climate.radiator_left_zap`.
-   - **Auto-regulation (`Strong`, `dtemp = 0.5 °C`, `period = 10 мин`) + `auto_regulation_use_device_temp: true`:** индивидуально компенсирует паразитный нагрев корпуса каждой головки от горячей трубы (`offset = T_device − T_room`, без аппаратного ограничения `±5 °C` у `local_temperature_calibration`).
+   - **Auto-regulation (`Strong`, `dtemp = 0.5 °C`, `period = 10 мин`, `auto_regulation_use_device_temp: false`, `sync_device_internal_temp: false`):** ПИ-регулятор плавно смещает уставку обеих головок в диапазоне `20..30 °C` (`±5 °C` от цели) строго по ошибке комнатного датчика `sensor.sensor_zap_temperature` без положительной обратной связи от горячей трубы и без частой записи калибровки в Zigbee (не чаще раза в 10 минут при сдвиге `>= 0.5 °C`).
    - **Auto-start/stop (`Medium`):** при устойчивом перегреве комнаты выше уставки переводит обе головки в `hvac_mode: off` (включается аппаратный `heating_stop` / `HS` — клапаны закрыты на 100%, расход батареек 0); при остывании комнаты к цели возвращает в `heat`.
    - **Учёт окон:** использует `binary_sensor.heating_zap_window_open` (срабатывает только при открытии приводов Drivent `>= 25%`, не мешая фоновой приточной вентиляции по CO₂ на `2–24%`).
 
 2. **Аппаратная обвязка Moes TV01-ZB — `packages/heating/heating_control.yaml`:**
    - **Никогда** не изменяет `hvac_mode` и `temperature` головок (исключает гонки с `Versatile Thermostat`).
-   - `automation.heating_zap_device_enforcer`: пока головка в состоянии `heat`, удерживает `preset_mode: manual` (защита от сброса в заводское расписание `auto` после замены батареек), выключает встроенные `open_window` и `frost_protection` головки, держит `local_temperature_calibration = 0.0 °C` (исключая двойное смещение) и нормализует резервные внутренние пресеты (`25 / 22 / 18 / 15 °C`). В состоянии `off` (`HS`) соблюдает полную радиотишину.
+   - `automation.heating_zap_device_enforcer`: пока головка в состоянии `heat`, удерживает `preset_mode: manual` (защита от сброса в заводское расписание `auto` после замены батареек), выключает встроенные `open_window` и `frost_protection` головки, держит `local_temperature_calibration = 0.0 °C` и нормализует резервные внутренние пресеты (`25 / 22 / 18 / 15 °C`). В состоянии `off` (`HS`) соблюдает полную радиотишину.
    - `automation.heating_zap_trv_poll`: раз в 30 минут запрашивает обновление `local_temperature` через `switch.radiator_*_online`, **только** если головка в `heat` и молчала `>= 25` минут (официальная рекомендация Zigbee2MQTT для Moes TV01-ZB).
    - `automation.heating_zap_valve_error_alert` / `heating_zap_valve_error_clear`: уведомление в Telegram через `script.notify_dispatch` (`p2_maintenance`), если `sensor.radiator_*_error_status > 0` (`F1`/`F2`/`F3`) держится дольше 2 минут.
 
