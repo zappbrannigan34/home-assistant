@@ -1,0 +1,400 @@
+# package: heating_control
+# Version: 1.0.1
+# Last Updated: 2026-12-18
+# Purpose: Аппаратная обвязка и защита инвариантов двух термоголовок Moes TV01-ZB
+#          (climate.radiator_back_zap и climate.radiator_left_zap) для совместной работы
+#          с интеграцией Versatile Thermostat (over_climate) по комнатному датчику
+#          температуры sensor.sensor_zap_temperature (цель по умолчанию 25.0 °C).
+#
+# Инварианты безопасности v1.0.1:
+#   I1. Разделение записи (Single-Writer): Versatile Thermostat (climate.heating_zap) —
+#       единственный владелец hvac_mode (heat/off) и целевой уставки (temperature) обеих головок.
+#       Данный пакет НИКОГДА не меняет hvac_mode или temperature головок.
+#   I2. Защита от встроенного расписания TV01-ZB: пока головка находится в режиме 'heat'
+#       (включая выход из 'off' -> 'heat'), любой сброс preset_mode в 'auto'/'holiday'
+#       автоматически возвращается в 'manual', встроенные open_window и frost_protection
+#       удерживаются в 'off', а local_temperature_calibration — в 0.0 °C (чтобы не искажать
+#       компенсацию auto_regulation_use_device_temp внутри Versatile Thermostat).
+#       Триггеры дрейфа разделены по каждой головке, чтобы спящая головка не маскировала активную.
+#   I3. Радиотишина и экономия 2×AA батареек: когда головка переведена в 'off' (HS / heating_stop),
+#       пакет отправляет 0 команд и не будит спящий клапан опросами online.
+#   I4. Разделение приточной вентиляции и залпового проветривания: фоновое открытие окон Drivent
+#       по CO₂ (2–24%) не отключает отопление; бинарный датчик окна срабатывает только при >= 25%
+#       и сохраняет последнее валидное значение позиции при кратковременном отвале одного привода.
+#   I5. Контроль механических ошибок F1/F2/F3: error_status > 0 дольше 2 минут отправляет
+#       однократное уведомление через общий диспетчер notifications со сбросом при устранении.
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  INPUT HELPERS (строго без initial:, чтобы состояния переживали рестарты HA)
+# ──────────────────────────────────────────────────────────────────────────────
+
+input_boolean:
+  heating_zap_back_error_warned:
+    name: "Heating Zap Back Valve Error Warned"
+    icon: mdi:radiator-disabled
+
+  heating_zap_left_error_warned:
+    name: "Heating Zap Left Valve Error Warned"
+    icon: mdi:radiator-disabled
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  TRIGGER-BASED TEMPLATE BINARY SENSOR (детектор залпового проветривания >= 25%)
+# ──────────────────────────────────────────────────────────────────────────────
+
+template:
+  - trigger:
+      - platform: state
+        entity_id:
+          - cover.drivent_zap_left_driventokonnyi_privod
+          - cover.drivent_zap_back_driventokonnyi_privod
+      - platform: time_pattern
+        minutes: "/5"
+      - platform: homeassistant
+        event: start
+    binary_sensor:
+      - name: "Heating Zap Window Open"
+        unique_id: heating_zap_window_open
+        device_class: window
+        icon: mdi:window-open-variant
+        availability: >
+          {{ has_value('cover.drivent_zap_left_driventokonnyi_privod')
+             or has_value('cover.drivent_zap_back_driventokonnyi_privod') }}
+        state: >
+          {% set prev_attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
+          {% set left_ok = has_value('cover.drivent_zap_left_driventokonnyi_privod') %}
+          {% set back_ok = has_value('cover.drivent_zap_back_driventokonnyi_privod') %}
+          {% set pos_left = (state_attr('cover.drivent_zap_left_driventokonnyi_privod', 'current_position') | float(0))
+                            if left_ok else (prev_attrs.get('left_position_pct') | float(0)) %}
+          {% set pos_back = (state_attr('cover.drivent_zap_back_driventokonnyi_privod', 'current_position') | float(0))
+                            if back_ok else (prev_attrs.get('back_position_pct') | float(0)) %}
+          {{ pos_left >= 25 or pos_back >= 25 }}
+        attributes:
+          left_position_pct: >
+            {% set prev_attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
+            {{ (state_attr('cover.drivent_zap_left_driventokonnyi_privod', 'current_position') | float(0))
+               if has_value('cover.drivent_zap_left_driventokonnyi_privod')
+               else (prev_attrs.get('left_position_pct') | float(0)) }}
+          back_position_pct: >
+            {% set prev_attrs = this.attributes if (this is defined and this.attributes is mapping) else {} %}
+            {{ (state_attr('cover.drivent_zap_back_driventokonnyi_privod', 'current_position') | float(0))
+               if has_value('cover.drivent_zap_back_driventokonnyi_privod')
+               else (prev_attrs.get('back_position_pct') | float(0)) }}
+          wide_open_threshold_pct: 25
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  AUTOMATIONS
+# ──────────────────────────────────────────────────────────────────────────────
+
+automation:
+  # 1. Инициализация и удержание аппаратных инвариантов Moes TV01-ZB
+  - id: "Отопление Zap — удержание ручного режима и чистых настроек Moes TV01-ZB"
+    alias: heating_zap_device_enforcer
+    description: >-
+      Удерживает обе термоголовки Moes TV01-ZB комнаты zap в preset_mode=manual
+      (когда они в состоянии heat), отключает встроенный детектор окна и защиту
+      от замерзания самой головки, держит local_temperature_calibration = 0.0 °C
+      и нормализует резервные пресеты без пробуждения головок в состоянии off (HS).
+    mode: queued
+    max: 6
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: startup
+      - trigger: state
+        entity_id:
+          - climate.radiator_back_zap
+          - climate.radiator_left_zap
+        from:
+          - "unavailable"
+          - "unknown"
+        for:
+          seconds: 15
+        id: reconnect
+      - trigger: state
+        entity_id:
+          - climate.radiator_back_zap
+          - climate.radiator_left_zap
+        from: "off"
+        to: "heat"
+        for:
+          seconds: 10
+        id: heat_resumed
+      - trigger: template
+        value_template: >-
+          {{ is_state('climate.radiator_back_zap', 'heat')
+             and state_attr('climate.radiator_back_zap', 'preset_mode') in ['auto', 'holiday'] }}
+        for:
+          minutes: 1
+        id: preset_drift_back
+      - trigger: template
+        value_template: >-
+          {{ is_state('climate.radiator_left_zap', 'heat')
+             and state_attr('climate.radiator_left_zap', 'preset_mode') in ['auto', 'holiday'] }}
+        for:
+          minutes: 1
+        id: preset_drift_left
+      - trigger: state
+        entity_id:
+          - switch.radiator_back_zap_open_window
+          - switch.radiator_left_zap_open_window
+          - switch.radiator_back_zap_frost_protection
+          - switch.radiator_left_zap_frost_protection
+        to: "on"
+        for:
+          minutes: 1
+        id: aux_switch_drift
+      - trigger: template
+        value_template: >-
+          {{ is_state('climate.radiator_back_zap', 'heat')
+             and has_value('number.radiator_back_zap_local_temperature_calibration')
+             and (states('number.radiator_back_zap_local_temperature_calibration') | float(0) | abs) > 0.05 }}
+        for:
+          minutes: 1
+        id: calibration_drift_back
+      - trigger: template
+        value_template: >-
+          {{ is_state('climate.radiator_left_zap', 'heat')
+             and has_value('number.radiator_left_zap_local_temperature_calibration')
+             and (states('number.radiator_left_zap_local_temperature_calibration') | float(0) | abs) > 0.05 }}
+        for:
+          minutes: 1
+        id: calibration_drift_left
+    conditions: []
+    actions:
+      - if:
+          - condition: template
+            value_template: "{{ trigger is defined and trigger.id == 'startup' }}"
+        then:
+          - wait_template: >-
+              {{ has_value('climate.radiator_back_zap')
+                 or has_value('climate.radiator_left_zap') }}
+            timeout: "00:01:00"
+            continue_on_timeout: true
+      - repeat:
+          for_each:
+            - back
+            - left
+          sequence:
+            - variables:
+                side: "{{ repeat.item }}"
+                clim: "climate.radiator_{{ side }}_zap"
+                sw_win: "switch.radiator_{{ side }}_zap_open_window"
+                sw_frost: "switch.radiator_{{ side }}_zap_frost_protection"
+                num_cal: "number.radiator_{{ side }}_zap_local_temperature_calibration"
+                num_comf: "number.radiator_{{ side }}_zap_comfort_temperature"
+                num_eco: "number.radiator_{{ side }}_zap_eco_temperature"
+                num_hol: "number.radiator_{{ side }}_zap_holiday_temperature"
+                num_win: "number.radiator_{{ side }}_zap_open_window_temperature"
+            # Строго соблюдаем радиотишину, если головка недоступна или закрыта в off (HS)
+            - if:
+                - condition: template
+                  value_template: "{{ is_state(clim, 'heat') }}"
+              then:
+                - if:
+                    - condition: template
+                      value_template: "{{ state_attr(clim, 'preset_mode') in ['auto', 'holiday'] }}"
+                  then:
+                    - action: climate.set_preset_mode
+                      target:
+                        entity_id: "{{ clim }}"
+                      data:
+                        preset_mode: manual
+                - if:
+                    - condition: template
+                      value_template: "{{ is_state(sw_win, 'on') }}"
+                  then:
+                    - action: switch.turn_off
+                      target:
+                        entity_id: "{{ sw_win }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ is_state(sw_frost, 'on') }}"
+                  then:
+                    - action: switch.turn_off
+                      target:
+                        entity_id: "{{ sw_frost }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ has_value(num_cal) and (states(num_cal) | float(0) | abs) > 0.05 }}"
+                  then:
+                    - action: number.set_value
+                      target:
+                        entity_id: "{{ num_cal }}"
+                      data:
+                        value: 0
+                - if:
+                    - condition: template
+                      value_template: "{{ has_value(num_comf) and (states(num_comf) | float(0)) != 25.0 }}"
+                  then:
+                    - action: number.set_value
+                      target:
+                        entity_id: "{{ num_comf }}"
+                      data:
+                        value: 25
+                - if:
+                    - condition: template
+                      value_template: "{{ has_value(num_eco) and (states(num_eco) | float(0)) != 22.0 }}"
+                  then:
+                    - action: number.set_value
+                      target:
+                        entity_id: "{{ num_eco }}"
+                      data:
+                        value: 22
+                - if:
+                    - condition: template
+                      value_template: "{{ has_value(num_hol) and (states(num_hol) | float(0)) != 18.0 }}"
+                  then:
+                    - action: number.set_value
+                      target:
+                        entity_id: "{{ num_hol }}"
+                      data:
+                        value: 18
+                - if:
+                    - condition: template
+                      value_template: "{{ has_value(num_win) and (states(num_win) | float(0)) != 15.0 }}"
+                  then:
+                    - action: number.set_value
+                      target:
+                        entity_id: "{{ num_win }}"
+                      data:
+                        value: 15
+
+  # 2. Щадящий опрос local_temperature активных головок (рекомендация Zigbee2MQTT для TV01-ZB)
+  - id: "Отопление Zap — щадящее обновление температуры активных Moes TV01-ZB"
+    alias: heating_zap_trv_poll
+    description: >-
+      Запрашивает свежее значение local_temperature через switch.*_online не чаще
+      раза в 30 минут и только для головок, которые находятся в активном режиме heat
+      и не присылали отчётов температуры дольше 25 минут. В режиме off (HS) не будит головки.
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/30"
+    conditions: []
+    actions:
+      - repeat:
+          for_each:
+            - back
+            - left
+          sequence:
+            - variables:
+                side: "{{ repeat.item }}"
+                clim: "climate.radiator_{{ side }}_zap"
+                temp_ent: "sensor.radiator_{{ side }}_zap_local_temperature"
+                sw_online: "switch.radiator_{{ side }}_zap_online"
+                last_rep: >-
+                  {% set st = states[temp_ent] %}
+                  {{ as_timestamp(st.last_reported | default(st.last_updated, true)) if st is not none else 0 }}
+                age_sec: "{{ [as_timestamp(now()) - (last_rep | float(0)), 0] | max }}"
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ is_state(clim, 'heat')
+                       and has_value(sw_online)
+                       and (age_sec | float(0)) >= 1500 }}
+              then:
+                - action: switch.turn_on
+                  target:
+                    entity_id: "{{ sw_online }}"
+
+  # 3. Уведомление о механических ошибках штока F1 / F2 / F3
+  - id: "Отопление Zap — уведомление об ошибке калибровки или штока термоголовки"
+    alias: heating_zap_valve_error_alert
+    description: >-
+      Отправляет уведомление через диспетчер notifications, если любая из двух
+      термоголовок Moes TV01-ZB сообщает ненулевой error_status (F1/F2/F3) дольше 2 минут.
+    mode: queued
+    max: 4
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.radiator_back_zap_error_status
+        above: 0
+        for:
+          minutes: 2
+        id: back
+      - trigger: numeric_state
+        entity_id: sensor.radiator_left_zap_error_status
+        above: 0
+        for:
+          minutes: 2
+        id: left
+    conditions: []
+    actions:
+      - repeat:
+          for_each: >-
+            {{ [trigger.id] if (trigger is defined and trigger.id in ['back', 'left']) else ['back', 'left'] }}
+          sequence:
+            - variables:
+                side: "{{ repeat.item }}"
+                err_ent: "sensor.radiator_{{ side }}_zap_error_status"
+                warn_bool: "input_boolean.heating_zap_{{ side }}_error_warned"
+                side_label: "{{ 'задняя (radiator-back-zap)' if side == 'back' else 'левая (radiator-left-zap)' }}"
+                err_code: "{{ states(err_ent) | int(0) }}"
+                err_hint: >-
+                  {% if err_code == 1 %}F1 — тугой ход штока или перекос гайки
+                  {% elif err_code == 2 %}F2 — слишком большой ход (недокручена гайка или нужен удлинитель штока)
+                  {% elif err_code == 3 %}F3 — слишком короткий ход (шток клапана заклинил)
+                  {% else %}код {{ err_code }}{% endif %}
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ has_value(err_ent)
+                       and (states(err_ent) | int(0)) > 0
+                       and is_state(warn_bool, 'off') }}
+              then:
+                - action: input_boolean.turn_on
+                  target:
+                    entity_id: "{{ warn_bool }}"
+                - action: script.notify_dispatch
+                  data:
+                    level: p2_maintenance
+                    tag: "heating_zap_error_{{ side }}"
+                    title: "🌡️ Ошибка термоголовки Zap: {{ side_label }}"
+                    message: >-
+                      Термоголовка {{ side_label }} сообщила ошибку привода: {{ err_hint }}.
+                      Проверьте посадку на клапане и перезапустите адаптацию AdA кнопкой Pair/Boost.
+
+  # 4. Сброс флага ошибки после восстановления error_status == 0
+  - id: "Отопление Zap — сброс уведомления об ошибке термоголовки"
+    alias: heating_zap_valve_error_clear
+    description: >-
+      Сбрасывает флаг и уведомление после возврата error_status термоголовки в 0.
+    mode: parallel
+    max: 4
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.radiator_back_zap_error_status
+        below: 1
+        for:
+          minutes: 1
+        id: back
+      - trigger: numeric_state
+        entity_id: sensor.radiator_left_zap_error_status
+        below: 1
+        for:
+          minutes: 1
+        id: left
+    conditions: []
+    actions:
+      - repeat:
+          for_each: >-
+            {{ [trigger.id] if (trigger is defined and trigger.id in ['back', 'left']) else ['back', 'left'] }}
+          sequence:
+            - variables:
+                side: "{{ repeat.item }}"
+                err_ent: "sensor.radiator_{{ side }}_zap_error_status"
+                warn_bool: "input_boolean.heating_zap_{{ side }}_error_warned"
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ has_value(err_ent)
+                       and (states(err_ent) | int(1)) == 0
+                       and is_state(warn_bool, 'on') }}
+              then:
+                - action: input_boolean.turn_off
+                  target:
+                    entity_id: "{{ warn_bool }}"
+                - action: script.notify_clear
+                  data:
+                    tag: "heating_zap_error_{{ side }}"
+                    clear_mobile: true
