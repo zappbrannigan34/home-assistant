@@ -1,0 +1,700 @@
+views:
+  - title: Zap
+    path: zap
+    type: sidebar
+    cards:
+      # ----------------------------------------------------------------------
+      # Секция 1: Основной график отопления (Plotly) — комната, цель, батареи, ошибка, клапаны
+      # ----------------------------------------------------------------------
+      - type: custom:plotly-graph
+        # ENTITIES FIRST — $fn сохраняет границы видимого окна в vars для симметричного масштаба layout
+        entities:
+          # 1. Реальная температура комнаты (Wirenboard sensor-zap)
+          - entity: sensor.sensor_zap_temperature
+            name: Комната
+            yaxis: y
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.sensor_zap_temperature']?.state);
+                      if (Number.isFinite(cur)) {
+                        const now = new Date();
+                        vars.room_min = cur;
+                        vars.room_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    let mn = Infinity, mx = -Infinity;
+                    for (let i = 0; i < ys.length; i++) {
+                      const v = ys[i];
+                      if (v !== null && v !== '') {
+                        const n = +v;
+                        if (Number.isFinite(n)) {
+                          if (n < mn) mn = n;
+                          if (n > mx) mx = n;
+                        }
+                      }
+                    }
+                    if (mn <= mx) {
+                      vars.room_min = mn;
+                      vars.room_max = mx;
+                    } else {
+                      vars.room_min = 24;
+                      vars.room_max = 28;
+                    }
+                    return null;
+                  }
+            line:
+              color: '#4CAF50'
+              width: 2.5
+            connectgaps: true
+            showlegend: true
+
+          # 2. Историческая кривая целевой уставки (°C)
+          - entity: sensor.heating_zap_target_temperature
+            name: Цель
+            yaxis: y
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, ys, vars, hass}) => {
+                    const s1 = parseFloat(hass.states['sensor.heating_zap_target_temperature']?.state);
+                    const s2 = parseFloat(hass.states['climate.heating_zap']?.attributes?.temperature);
+                    const fallbackTgt = Number.isFinite(s1) ? s1 : (Number.isFinite(s2) ? s2 : 25.0);
+                    if (xs.length === 0) {
+                      const now = new Date();
+                      vars.tgt_min = fallbackTgt;
+                      vars.tgt_max = fallbackTgt;
+                      return {xs: [new Date(now.getTime() - 86400000), now], ys: [fallbackTgt, fallbackTgt]};
+                    }
+                    let mn = Infinity, mx = -Infinity;
+                    for (let i = 0; i < ys.length; i++) {
+                      const v = ys[i];
+                      if (v !== null && v !== '') {
+                        const n = +v;
+                        if (Number.isFinite(n)) {
+                          if (n < mn) mn = n;
+                          if (n > mx) mx = n;
+                        }
+                      }
+                    }
+                    if (mn <= mx) {
+                      vars.tgt_min = mn;
+                      vars.tgt_max = mx;
+                    } else {
+                      vars.tgt_min = fallbackTgt;
+                      vars.tgt_max = fallbackTgt;
+                    }
+                    return null;
+                  }
+            line:
+              color: '#FF9800'
+              width: 2
+              dash: dot
+              shape: hv
+            connectgaps: true
+            showlegend: true
+
+          # 3. Датчик на корпусе задней термоголовки (radiator-back-zap)
+          - entity: sensor.radiator_back_zap_local_temperature
+            name: Батарея задняя
+            yaxis: y
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.radiator_back_zap_local_temperature']?.state);
+                      if (Number.isFinite(cur)) {
+                        const now = new Date();
+                        vars.back_min = cur;
+                        vars.back_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    let mn = Infinity, mx = -Infinity;
+                    for (let i = 0; i < ys.length; i++) {
+                      const v = ys[i];
+                      if (v !== null && v !== '') {
+                        const n = +v;
+                        if (Number.isFinite(n)) {
+                          if (n < mn) mn = n;
+                          if (n > mx) mx = n;
+                        }
+                      }
+                    }
+                    vars.back_min = mn <= mx ? mn : undefined;
+                    vars.back_max = mn <= mx ? mx : undefined;
+                    return null;
+                  }
+            line:
+              color: '#29B6F6'
+              width: 2
+            connectgaps: true
+            showlegend: true
+
+          # 4. Датчик на корпусе левой термоголовки (radiator-left-zap)
+          - entity: sensor.radiator_left_zap_local_temperature
+            name: Батарея левая
+            yaxis: y
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.radiator_left_zap_local_temperature']?.state);
+                      if (Number.isFinite(cur)) {
+                        const now = new Date();
+                        vars.left_min = cur;
+                        vars.left_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    let mn = Infinity, mx = -Infinity;
+                    for (let i = 0; i < ys.length; i++) {
+                      const v = ys[i];
+                      if (v !== null && v !== '') {
+                        const n = +v;
+                        if (Number.isFinite(n)) {
+                          if (n < mn) mn = n;
+                          if (n > mx) mx = n;
+                        }
+                      }
+                    }
+                    vars.left_min = mn <= mx ? mn : undefined;
+                    vars.left_max = mn <= mx ? mx : undefined;
+                    return null;
+                  }
+            line:
+              color: '#FFA726'
+              width: 2
+            connectgaps: true
+            showlegend: true
+
+          # 5. Расчётная ПИ-уставка головок (активна при включённом нагреве)
+          - entity: sensor.heating_zap_regulated_temperature
+            name: ПИ-уставка головок
+            yaxis: y
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({ys, vars}) => {
+                    let mn = Infinity, mx = -Infinity;
+                    for (let i = 0; i < ys.length; i++) {
+                      const v = ys[i];
+                      if (v !== null && v !== '') {
+                        const n = +v;
+                        if (Number.isFinite(n)) {
+                          if (n < mn) mn = n;
+                          if (n > mx) mx = n;
+                        }
+                      }
+                    }
+                    vars.reg_min = mn <= mx ? mn : undefined;
+                    vars.reg_max = mn <= mx ? mx : undefined;
+                    return null;
+                  }
+            line:
+              color: '#CE93D8'
+              width: 1.5
+              dash: dash
+              shape: hv
+            connectgaps: false
+            showlegend: true
+
+          # 6. Отклонение от цели (y2, T_комнаты − T_цели)
+          - entity: sensor.heating_zap_temperature_error
+            name: Отклонение (°C)
+            yaxis: y2
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, ys, vars, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.heating_zap_temperature_error']?.state);
+                      if (Number.isFinite(cur)) {
+                        const now = new Date();
+                        vars.err_min = cur;
+                        vars.err_max = cur;
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    let mn = Infinity, mx = -Infinity;
+                    for (let i = 0; i < ys.length; i++) {
+                      const v = ys[i];
+                      if (v !== null && v !== '') {
+                        const n = +v;
+                        if (Number.isFinite(n)) {
+                          if (n < mn) mn = n;
+                          if (n > mx) mx = n;
+                        }
+                      }
+                    }
+                    if (mn <= mx) {
+                      vars.err_min = mn;
+                      vars.err_max = mx;
+                    } else {
+                      vars.err_min = -2;
+                      vars.err_max = 2;
+                    }
+                    return null;
+                  }
+            line:
+              color: '#EF5350'
+              width: 1.2
+            connectgaps: true
+            showlegend: true
+
+          # 7. Число открытых клапанов (0..2, скрытая ось y3 в нижней части графика)
+          - entity: sensor.heating_zap_active_valves
+            name: Открыто батарей (0–2)
+            yaxis: y3
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.heating_zap_active_valves']?.state);
+                      if (Number.isFinite(cur)) {
+                        const now = new Date();
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    return null;
+                  }
+            line:
+              color: '#AB47BC'
+              width: 2
+              shape: hv
+            fill: tozeroy
+            fillcolor: rgba(171, 71, 188, 0.10)
+            connectgaps: false
+            showlegend: true
+
+        layout:
+          height: 560
+          shapes:
+            # ±0.5 °C комфортный коридор вокруг действующей целевой уставки
+            - type: rect
+              xref: paper
+              x0: 0
+              x1: 1
+              yref: y
+              y0: |-
+                $fn ({hass}) => {
+                  const s1 = parseFloat(hass.states['sensor.heating_zap_target_temperature']?.state);
+                  const s2 = parseFloat(hass.states['climate.heating_zap']?.attributes?.temperature);
+                  const t = Number.isFinite(s1) ? s1 : (Number.isFinite(s2) ? s2 : 25.0);
+                  return t - 0.5;
+                }
+              y1: |-
+                $fn ({hass}) => {
+                  const s1 = parseFloat(hass.states['sensor.heating_zap_target_temperature']?.state);
+                  const s2 = parseFloat(hass.states['climate.heating_zap']?.attributes?.temperature);
+                  const t = Number.isFinite(s1) ? s1 : (Number.isFinite(s2) ? s2 : 25.0);
+                  return t + 0.5;
+                }
+              fillcolor: rgba(255, 152, 0, 0.08)
+              line:
+                width: 0
+              layer: below
+            # Нулевая линия отклонения на y2 (совпадает с линией цели на y1)
+            - type: line
+              xref: paper
+              x0: 0
+              x1: 1
+              yref: y2
+              y0: 0
+              y1: 0
+              line:
+                color: '#ffffff'
+                width: 1
+                dash: dash
+          xaxis:
+            rangeselector:
+              "y": 1.1
+              buttons:
+                - count: 1
+                  label: 1h
+                  step: hour
+                  stepmode: backward
+                - count: 6
+                  label: 6h
+                  step: hour
+                  stepmode: backward
+                - count: 12
+                  label: 12h
+                  step: hour
+                  stepmode: backward
+                - count: 24
+                  label: 24h
+                  step: hour
+                  stepmode: backward
+                - count: 3
+                  label: 3d
+                  step: day
+                  stepmode: backward
+                - count: 7
+                  label: 7d
+                  step: day
+                  stepmode: backward
+
+          # y1: Температура (°C) — симметрично центрирована вокруг цели вместе с y2
+          yaxis:
+            title: Температура (°C)
+            side: left
+            fixedrange: true
+            autorange: false
+            range: |-
+              $fn ({vars, hass}) => {
+                const s1 = parseFloat(hass.states['sensor.heating_zap_target_temperature']?.state);
+                const s2 = parseFloat(hass.states['climate.heating_zap']?.attributes?.temperature);
+                const target = Number.isFinite(s1) ? s1 : (Number.isFinite(s2) ? s2 : 25.0);
+                const valsMin = [vars.room_min ?? target, vars.tgt_min ?? target];
+                const valsMax = [vars.room_max ?? target, vars.tgt_max ?? target];
+                if (vars.back_min !== undefined) valsMin.push(vars.back_min);
+                if (vars.back_max !== undefined) valsMax.push(vars.back_max);
+                if (vars.left_min !== undefined) valsMin.push(vars.left_min);
+                if (vars.left_max !== undefined) valsMax.push(vars.left_max);
+                if (vars.reg_min !== undefined) valsMin.push(vars.reg_min);
+                if (vars.reg_max !== undefined) valsMax.push(vars.reg_max);
+                const tMin = Math.min(...valsMin);
+                const tMax = Math.max(...valsMax);
+                const eMin = vars.err_min ?? 0;
+                const eMax = vars.err_max ?? 0;
+                const span = Math.max(Math.abs(tMax - target), Math.abs(tMin - target), Math.abs(eMax), Math.abs(eMin), 2.0) * 1.15;
+                return [target - span, target + span];
+              }
+
+          # y2: Отклонение (°C) — строго тот же размах span, что и у y1
+          yaxis2:
+            title: Отклонение (°C)
+            side: right
+            overlaying: "y"
+            showgrid: false
+            fixedrange: true
+            range: |-
+              $fn ({vars, hass}) => {
+                const s1 = parseFloat(hass.states['sensor.heating_zap_target_temperature']?.state);
+                const s2 = parseFloat(hass.states['climate.heating_zap']?.attributes?.temperature);
+                const target = Number.isFinite(s1) ? s1 : (Number.isFinite(s2) ? s2 : 25.0);
+                const valsMin = [vars.room_min ?? target, vars.tgt_min ?? target];
+                const valsMax = [vars.room_max ?? target, vars.tgt_max ?? target];
+                if (vars.back_min !== undefined) valsMin.push(vars.back_min);
+                if (vars.back_max !== undefined) valsMax.push(vars.back_max);
+                if (vars.left_min !== undefined) valsMin.push(vars.left_min);
+                if (vars.left_max !== undefined) valsMax.push(vars.left_max);
+                if (vars.reg_min !== undefined) valsMin.push(vars.reg_min);
+                if (vars.reg_max !== undefined) valsMax.push(vars.reg_max);
+                const tMin = Math.min(...valsMin);
+                const tMax = Math.max(...valsMax);
+                const eMin = vars.err_min ?? 0;
+                const eMax = vars.err_max ?? 0;
+                const span = Math.max(Math.abs(tMax - target), Math.abs(tMin - target), Math.abs(eMax), Math.abs(eMin), 2.0) * 1.15;
+                return [-span, span];
+              }
+
+          # y3: Открытые клапаны (0..2) — занимает нижнюю треть графика, не перекрывая кривые температур
+          yaxis3:
+            visible: false
+            overlaying: "y"
+            fixedrange: true
+            range: [0, 6]
+
+        defaults:
+          xaxes:
+            fixedrange: true
+          yaxes:
+            fixedrange: true
+
+        time_offset: 5m
+        hours_to_show: 24
+        refresh_interval: 15
+        autorange_after_scroll: false
+        disable_pinch_to_zoom: true
+
+      # ----------------------------------------------------------------------
+      # Секция 2: Вторичный график (уличная температура и приток воздуха через окна)
+      # ----------------------------------------------------------------------
+      - type: custom:plotly-graph
+        title: Внешние факторы (улица и положение окон Drivent)
+        entities:
+          - entity: sensor.yandex_pogoda_temperature
+            name: Улица (°C)
+            yaxis: y
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['sensor.yandex_pogoda_temperature']?.state);
+                      if (Number.isFinite(cur)) {
+                        const now = new Date();
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    return null;
+                  }
+            line:
+              color: '#42A5F5'
+              width: 2
+            connectgaps: true
+            showlegend: true
+
+          - entity: cover.ventilation_zap_group
+            attribute: current_position
+            name: Окна Drivent (%)
+            yaxis: y2
+            extend_to_present: true
+            filters:
+              - fn: |-
+                  ({xs, hass}) => {
+                    if (xs.length === 0) {
+                      const cur = parseFloat(hass.states['cover.ventilation_zap_group']?.attributes?.current_position);
+                      if (Number.isFinite(cur)) {
+                        const now = new Date();
+                        return {xs: [new Date(now.getTime() - 86400000), now], ys: [cur, cur]};
+                      }
+                    }
+                    return null;
+                  }
+            line:
+              color: '#AB47BC'
+              width: 2
+              shape: hv
+            connectgaps: true
+            showlegend: true
+
+        layout:
+          height: 240
+          yaxis:
+            title: Улица (°C)
+            side: left
+            fixedrange: true
+          yaxis2:
+            title: Окна (%)
+            side: right
+            overlaying: "y"
+            showgrid: false
+            fixedrange: true
+            range: [0, 100]
+
+        defaults:
+          xaxes:
+            fixedrange: true
+          yaxes:
+            fixedrange: true
+
+        time_offset: 5m
+        hours_to_show: 24
+        refresh_interval: 30
+        autorange_after_scroll: false
+        disable_pinch_to_zoom: true
+
+      # ----------------------------------------------------------------------
+      # Секция 3: Справка по показателям и трактовке (ⓘ)
+      # ----------------------------------------------------------------------
+      - type: markdown
+        title: ⓘ Как читать график и проверять батареи
+        content: |
+          - **Отклонение от цели (`T_комнаты − T_цели`):** положительное значение (например, `+2.4 °C`) означает перегрев комнаты выше уставки; отрицательное (`−1.0 °C`) — комнате нужен нагрев.
+          - **Полное перекрытие (`HS` / `Heating stop = Вкл`):** когда в комнате теплее уставки, термостат переводит обе головки Moes TV01-ZB в режим `HS` (карточка термостата показывает «Выкл» с причиной *автоотсечка перегрева*). Шток клапана зажат на 100%, мотор не крутится, батарейки не расходуются. При остывании комнаты к цели нагрев включится автоматически.
+          - **Контроль герметичности клапанов по графику:** при включённом `HS` температуры **«Батарея задняя»** и **«Батарея левая»** должны быть **равны или ниже** линии **«Комната»** (теплоотдача радиаторов = `0 Вт`). Если при активном `HS` температура на головке уходит выше `31–33 °C` — клапан физически недожат (нужна перекалибровка `InS → AdA` или удлинитель штока).
+          - **Коды ошибок привода:** `0` — норма; `1` (`F1`) — тугой ход штока; `2` (`F2`) — слишком большой ход / не докручена гайка; `3` (`F3`) — шток заклинил.
+
+      # ----------------------------------------------------------------------
+      # Секция 4: Главный термостат комнаты (sidebar)
+      # ----------------------------------------------------------------------
+      - type: thermostat
+        entity: climate.heating_zap
+        name: Отопление Зап
+        view_layout:
+          position: sidebar
+        features:
+          - type: climate-hvac-modes
+            hvac_modes:
+              - "off"
+              - heat
+          - type: climate-preset-modes
+            style: icons
+            preset_modes:
+              - comfort
+              - eco
+              - boost
+              - frost
+
+      # ----------------------------------------------------------------------
+      # Секция 5: Индикаторы температур (sidebar)
+      # ----------------------------------------------------------------------
+      - type: grid
+        columns: 2
+        square: false
+        view_layout:
+          position: sidebar
+        cards:
+          - type: gauge
+            entity: sensor.sensor_zap_temperature
+            name: Комната
+            min: 18
+            max: 32
+            needle: true
+            segments:
+              - from: 18
+                color: '#2196F3'
+              - from: 22
+                color: '#43a047'
+              - from: 26
+                color: '#f4b400'
+              - from: 28
+                color: '#db4437'
+
+          - type: gauge
+            entity: sensor.heating_zap_target_temperature
+            name: Цель
+            min: 18
+            max: 32
+            needle: true
+            severity:
+              green: 20
+              yellow: 0
+              red: 0
+
+          - type: gauge
+            entity: sensor.radiator_back_zap_local_temperature
+            name: Батарея задняя
+            min: 18
+            max: 40
+            needle: true
+            segments:
+              - from: 18
+                color: '#29B6F6'
+              - from: 26
+                color: '#43a047'
+              - from: 30
+                color: '#ff9800'
+              - from: 34
+                color: '#db4437'
+
+          - type: gauge
+            entity: sensor.radiator_left_zap_local_temperature
+            name: Батарея левая
+            min: 18
+            max: 40
+            needle: true
+            segments:
+              - from: 18
+                color: '#29B6F6'
+              - from: 26
+                color: '#43a047'
+              - from: 30
+                color: '#ff9800'
+              - from: 34
+                color: '#db4437'
+
+      # ----------------------------------------------------------------------
+      # Секция 6: Быстрые действия (sidebar)
+      # ----------------------------------------------------------------------
+      - type: horizontal-stack
+        view_layout:
+          position: sidebar
+        cards:
+          - type: button
+            name: Комфорт 25 °C
+            icon: mdi:sofa
+            tap_action:
+              action: call-service
+              service: script.heating_zap_restore_comfort
+          - type: button
+            name: Опросить батареи
+            icon: mdi:refresh
+            tap_action:
+              action: call-service
+              service: script.heating_zap_poll_radiators
+
+      # ----------------------------------------------------------------------
+      # Секция 7: Настройки пресетов и защиты (sidebar)
+      # ----------------------------------------------------------------------
+      - type: entities
+        title: Управление и пресеты
+        show_header_toggle: false
+        state_color: true
+        view_layout:
+          position: sidebar
+        entities:
+          - entity: sensor.heating_zap_status
+            name: Состояние контура
+          - entity: number.heating_zap_preset_comfort_temp
+            name: Пресет «Комфорт» (основной)
+          - entity: number.heating_zap_preset_eco_temp
+            name: Пресет «Эко»
+          - entity: number.heating_zap_preset_boost_temp
+            name: Пресет «Интенсивный»
+          - entity: number.heating_zap_preset_frost_temp
+            name: Пресет «Антизамерзание»
+          - entity: switch.heating_zap_enable_auto_start_stop
+            name: Автоотсечка при перегреве (HS)
+          - entity: automation.heating_zap_device_enforcer
+            name: Сторож настроек термоголовок
+
+      # ----------------------------------------------------------------------
+      # Секция 8: Детальная диагностика контура и обеих головок (sidebar)
+      # ----------------------------------------------------------------------
+      - type: entities
+        title: Диагностика контура и батарей
+        show_header_toggle: false
+        state_color: true
+        view_layout:
+          position: sidebar
+        entities:
+          - entity: sensor.sensor_zap_temperature
+            name: Температура комнаты (Wirenboard)
+          - entity: sensor.heating_zap_ema_temperature
+            name: Сглаженная температура (EMA)
+          - entity: sensor.heating_zap_target_temperature
+            name: Действующая цель
+          - entity: sensor.heating_zap_temperature_error
+            name: Отклонение от цели (комната − цель)
+          - entity: sensor.heating_zap_temperature_slope
+            name: Скорость изменения температуры
+          - entity: sensor.heating_zap_regulated_temperature
+            name: Расчётная ПИ-уставка головок
+          - entity: sensor.heating_zap_active_valves
+            name: Открыто клапанов
+          - entity: binary_sensor.heating_zap_window_open
+            name: Залповое открытие окон (>= 25%)
+          - entity: cover.ventilation_zap_group
+            name: Приток через окна Drivent
+          - entity: sensor.yandex_pogoda_temperature
+            name: Температура на улице
+
+          - type: divider
+
+          - entity: climate.radiator_back_zap
+            name: Задняя головка (режим)
+          - entity: switch.radiator_back_zap_heating_stop
+            name: Задняя — полное перекрытие (HS)
+          - entity: sensor.radiator_back_zap_local_temperature
+            name: Задняя — температура на корпусе
+          - entity: number.radiator_back_zap_local_temperature_calibration
+            name: Задняя — поправка датчика
+          - entity: sensor.radiator_back_zap_error_status
+            name: Задняя — код ошибки штока (0 = ОК)
+          - entity: binary_sensor.radiator_back_zap_battery_low
+            name: Задняя — низкий заряд 2×AA
+
+          - type: divider
+
+          - entity: climate.radiator_left_zap
+            name: Левая головка (режим)
+          - entity: switch.radiator_left_zap_heating_stop
+            name: Левая — полное перекрытие (HS)
+          - entity: sensor.radiator_left_zap_local_temperature
+            name: Левая — температура на корпусе
+          - entity: number.radiator_left_zap_local_temperature_calibration
+            name: Левая — поправка датчика
+          - entity: sensor.radiator_left_zap_error_status
+            name: Левая — код ошибки штока (0 = ОК)
+          - entity: binary_sensor.radiator_left_zap_battery_low
+            name: Левая — низкий заряд 2×AA

@@ -1,23 +1,22 @@
 # package: heating_control
-# Version: 1.0.1
-# Last Updated: 2026-12-18
-# Purpose: Аппаратная обвязка и защита инвариантов двух термоголовок Moes TV01-ZB
-#          (climate.radiator_back_zap и climate.radiator_left_zap) для совместной работы
-#          с интеграцией Versatile Thermostat (over_climate) по комнатному датчику
-#          температуры sensor.sensor_zap_temperature (цель по умолчанию 25.0 °C).
+# Version: 1.1.0
+# Last Updated: 2026-12-23
+# Purpose: Аппаратная обвязка, диагностические сенсоры для Plotly-дашборда и защита инвариантов
+#          двух термоголовок Moes TV01-ZB (climate.radiator_back_zap и climate.radiator_left_zap)
+#          для совместной работы с интеграцией Versatile Thermostat (over_climate, climate.heating_zap)
+#          по комнатному датчику температуры sensor.sensor_zap_temperature (цель по умолчанию 25.0 °C).
 #
-# Инварианты безопасности v1.0.1:
+# Инварианты безопасности v1.1.0:
 #   I1. Разделение записи (Single-Writer): Versatile Thermostat (climate.heating_zap) —
 #       единственный владелец hvac_mode (heat/off) и целевой уставки (temperature) обеих головок.
-#       Данный пакет НИКОГДА не меняет hvac_mode или temperature головок.
+#       Данный пакет НИКОГДА не меняет hvac_mode или temperature физических головок напрямую.
 #   I2. Защита от встроенного расписания TV01-ZB: пока головка находится в режиме 'heat'
 #       (включая выход из 'off' -> 'heat'), любой сброс preset_mode в 'auto'/'holiday'
 #       автоматически возвращается в 'manual', встроенные open_window и frost_protection
-#       удерживаются в 'off', а local_temperature_calibration — в 0.0 °C (чтобы не искажать
-#       компенсацию auto_regulation_use_device_temp внутри Versatile Thermostat).
+#       удерживаются в 'off', а local_temperature_calibration — в 0.0 °C.
 #       Триггеры дрейфа разделены по каждой головке, чтобы спящая головка не маскировала активную.
 #   I3. Радиотишина и экономия 2×AA батареек: когда головка переведена в 'off' (HS / heating_stop),
-#       пакет отправляет 0 команд и не будит спящий клапан опросами online.
+#       автоматика отправляет 0 команд и не будит спящий клапан периодическими опросами online.
 #   I4. Разделение приточной вентиляции и залпового проветривания: фоновое открытие окон Drivent
 #       по CO₂ (2–24%) не отключает отопление; бинарный датчик окна срабатывает только при >= 25%
 #       и сохраняет последнее валидное значение позиции при кратковременном отвале одного привода.
@@ -38,10 +37,11 @@ input_boolean:
     icon: mdi:radiator-disabled
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  TRIGGER-BASED TEMPLATE BINARY SENSOR (детектор залпового проветривания >= 25%)
+#  TRIGGER-BASED TEMPLATE SENSORS & BINARY SENSORS (modern format)
 # ──────────────────────────────────────────────────────────────────────────────
 
 template:
+  # 1. Детектор залпового проветривания (>= 25% открытия приводов Drivent)
   - trigger:
       - platform: state
         entity_id:
@@ -80,6 +80,194 @@ template:
                if has_value('cover.drivent_zap_back_driventokonnyi_privod')
                else (prev_attrs.get('back_position_pct') | float(0)) }}
           wide_open_threshold_pct: 25
+
+  # 2. Временные ряды и человекочитаемая диагностика для Plotly-дашборда (heating_dashboard.yaml)
+  - trigger:
+      - platform: state
+        entity_id:
+          - climate.heating_zap
+          - sensor.sensor_zap_temperature
+          - climate.radiator_back_zap
+          - climate.radiator_left_zap
+          - switch.radiator_back_zap_heating_stop
+          - switch.radiator_left_zap_heating_stop
+          - sensor.radiator_back_zap_local_temperature
+          - sensor.radiator_left_zap_local_temperature
+          - binary_sensor.heating_zap_safety_state
+          - binary_sensor.heating_zap_window_state
+      - platform: time_pattern
+        minutes: "/1"
+      - platform: homeassistant
+        event: start
+    sensor:
+      # Историческая кривая действующей целевой температуры (°C)
+      - name: "Heating Zap Target Temperature"
+        unique_id: heating_zap_target_temperature
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:thermometer-check
+        availability: >
+          {{ has_value('climate.heating_zap')
+             and state_attr('climate.heating_zap', 'temperature') is not none
+             and is_number(state_attr('climate.heating_zap', 'temperature')) }}
+        state: >
+          {{ (state_attr('climate.heating_zap', 'temperature') | float(25.0)) | round(1) }}
+        attributes:
+          preset_mode: >
+            {{ state_attr('climate.heating_zap', 'preset_mode') | default('none', true) }}
+          hvac_mode: >
+            {{ states('climate.heating_zap') }}
+
+      # Отклонение комнатной температуры от цели (T_комнаты − T_цели: >0 перегрев, <0 недогрев)
+      - name: "Heating Zap Temperature Error"
+        unique_id: heating_zap_temperature_error
+        unit_of_measurement: "°C"
+        state_class: measurement
+        icon: mdi:thermometer-alert
+        availability: >
+          {{ has_value('sensor.sensor_zap_temperature')
+             and has_value('climate.heating_zap')
+             and state_attr('climate.heating_zap', 'temperature') is not none
+             and is_number(state_attr('climate.heating_zap', 'temperature')) }}
+        state: >
+          {% set room_t = states('sensor.sensor_zap_temperature') | float(25.0) %}
+          {% set tgt_t = state_attr('climate.heating_zap', 'temperature') | float(25.0) %}
+          {{ (room_t - tgt_t) | round(2) }}
+        attributes:
+          room_temperature: >
+            {{ states('sensor.sensor_zap_temperature') | float(0) | round(2) }}
+          target_temperature: >
+            {{ state_attr('climate.heating_zap', 'temperature') | float(25.0) | round(1) }}
+          formula: "T_комнаты − T_цели (+ перегрев выше цели, − требуется нагрев)"
+
+      # Число открытых (активных в режиме heat без HS) радиаторных клапанов (0..2)
+      - name: "Heating Zap Active Valves"
+        unique_id: heating_zap_active_valves
+        unit_of_measurement: "шт"
+        state_class: measurement
+        icon: mdi:radiator
+        availability: >
+          {{ has_value('climate.radiator_back_zap')
+             or has_value('climate.radiator_left_zap') }}
+        state: >
+          {% set back_on = 1 if (is_state('climate.radiator_back_zap', 'heat')
+                                 and not is_state('switch.radiator_back_zap_heating_stop', 'on')) else 0 %}
+          {% set left_on = 1 if (is_state('climate.radiator_left_zap', 'heat')
+                                 and not is_state('switch.radiator_left_zap_heating_stop', 'on')) else 0 %}
+          {{ back_on + left_on }}
+        attributes:
+          back_valve_open: >
+            {{ is_state('climate.radiator_back_zap', 'heat')
+               and not is_state('switch.radiator_back_zap_heating_stop', 'on') }}
+          left_valve_open: >
+            {{ is_state('climate.radiator_left_zap', 'heat')
+               and not is_state('switch.radiator_left_zap_heating_stop', 'on') }}
+          back_heating_stop: >
+            {{ states('switch.radiator_back_zap_heating_stop') }}
+          left_heating_stop: >
+            {{ states('switch.radiator_left_zap_heating_stop') }}
+
+      # Человекочитаемый статус контура отопления без внутренних шифров
+      - name: "Heating Zap Status"
+        unique_id: heating_zap_status
+        icon: mdi:thermostat-box
+        availability: >
+          {{ has_value('climate.heating_zap') }}
+        state: >
+          {% set spec = state_attr('climate.heating_zap', 'specific_states') %}
+          {% set reason = spec.get('hvac_off_reason') if (spec is mapping) else none %}
+          {% set back_open = is_state('climate.radiator_back_zap', 'heat')
+                             and not is_state('switch.radiator_back_zap_heating_stop', 'on') %}
+          {% set left_open = is_state('climate.radiator_left_zap', 'heat')
+                             and not is_state('switch.radiator_left_zap_heating_stop', 'on') %}
+          {% if is_state('binary_sensor.heating_zap_safety_state', 'on') or reason == 'hvac_off_safety_detection' %}
+            Аварийный режим (нет сигнала датчика)
+          {% elif is_state('binary_sensor.heating_zap_window_state', 'on') or reason == 'hvac_off_window_detection' %}
+            Перекрыто: открыто окно (>= 25%)
+          {% elif reason == 'hvac_off_auto_start_stop' %}
+            Перекрыто: перегрев комнаты (HS)
+          {% elif is_state('climate.heating_zap', 'off') %}
+            Выключено вручную
+          {% elif back_open or left_open %}
+            Нагрев активен ({{ (1 if back_open else 0) + (1 if left_open else 0) }} из 2 батарей)
+          {% else %}
+            Удержание цели
+          {% endif %}
+        attributes:
+          preset_mode: >
+            {{ state_attr('climate.heating_zap', 'preset_mode') | default('none', true) }}
+          target_temperature: >
+            {{ state_attr('climate.heating_zap', 'temperature') | float(25.0) | round(1) }}
+          room_temperature: >
+            {{ states('sensor.sensor_zap_temperature') | float(0) | round(2) if has_value('sensor.sensor_zap_temperature') else none }}
+          back_radiator_temperature: >
+            {{ states('sensor.radiator_back_zap_local_temperature') | float(0) | round(1) if has_value('sensor.radiator_back_zap_local_temperature') else none }}
+          left_radiator_temperature: >
+            {{ states('sensor.radiator_left_zap_local_temperature') | float(0) | round(1) if has_value('sensor.radiator_left_zap_local_temperature') else none }}
+          raw_off_reason: >
+            {% set spec = state_attr('climate.heating_zap', 'specific_states') %}
+            {{ spec.get('hvac_off_reason') if (spec is mapping) else none }}
+
+# ──────────────────────────────────────────────────────────────────────────────
+#  SCRIPTS (сервисные действия для кнопок на дашборде, строго без нарушения I1)
+# ──────────────────────────────────────────────────────────────────────────────
+
+script:
+  heating_zap_restore_comfort:
+    alias: "Вернуть режим Комфорт (25 °C)"
+    description: >-
+      Возвращает термостат комнаты Зап (climate.heating_zap) в штатный режим
+      автоматического поддержания пресета Комфорт (25.0 °C) без лишнего дёргания
+      клапанов, если активна автоотсечка перегрева.
+    icon: mdi:sofa
+    mode: single
+    sequence:
+      - condition: template
+        value_template: "{{ has_value('climate.heating_zap') }}"
+      - if:
+          - condition: template
+            value_template: >-
+              {% set req = state_attr('climate.heating_zap', 'requested_state') %}
+              {{ (req.get('hvac_mode') if (req is mapping) else states('climate.heating_zap')) != 'heat' }}
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.heating_zap
+            data:
+              hvac_mode: heat
+      - if:
+          - condition: template
+            value_template: "{{ state_attr('climate.heating_zap', 'preset_mode') != 'comfort' }}"
+        then:
+          - action: climate.set_preset_mode
+            target:
+              entity_id: climate.heating_zap
+            data:
+              preset_mode: comfort
+
+  heating_zap_poll_radiators:
+    alias: "Опросить датчики батарей Зап"
+    description: >-
+      Разово запрашивает свежие показания local_temperature у обеих термоголовок
+      Moes TV01-ZB по Zigbee (через switch.*_online) по нажатию кнопки на дашборде.
+    icon: mdi:refresh
+    mode: single
+    sequence:
+      - if:
+          - condition: template
+            value_template: "{{ has_value('switch.radiator_back_zap_online') }}"
+        then:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.radiator_back_zap_online
+      - if:
+          - condition: template
+            value_template: "{{ has_value('switch.radiator_left_zap_online') }}"
+        then:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.radiator_left_zap_online
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  AUTOMATIONS
