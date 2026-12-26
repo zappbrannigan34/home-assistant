@@ -1,10 +1,9 @@
 # package: zap_wled
-# Version: 1.0.0
+# Version: 1.0.1
 # Last Updated: 2026-12-26
 # Purpose: Светильник комнаты Зап на базе WLED (ESP8266, 192.168.88.156, 180 LED TM1814 RGBW, light.wled):
 #          - плавный пуск тёплого света ([255, 181, 110, 255], Solid, переход 3 с)
-#            при любом стандартном вызове light.turn_on / light.toggle из состояния off
-#            (из Алисы, будильника wakeup, UI HA и др.) с сохранением запрошенной яркости;
+#            с сохранением той яркости, которая была до выключения (либо явно запрошенной в команде);
 #          - плавный стоп (3 с — аппаратно в контроллере WLED light.tr.dur=30 и в script.zap_wled_toggle);
 #          - сохранение прямого управления пользовательскими цветами и эффектами WLED.
 
@@ -13,7 +12,7 @@ script:
     alias: "Зап: плавное переключение света WLED (3 с)"
     description: >-
       Переключает ленту WLED в комнате Зап (light.wled):
-      плавное включение тёплого света ([255, 181, 110, 255], 100%, 3 с)
+      плавное включение тёплого света ([255, 181, 110, 255], на последней яркости до выключения, 3 с)
       и плавное выключение (3 с).
     mode: single
     sequence:
@@ -34,7 +33,6 @@ script:
                 - 181
                 - 110
                 - 255
-              brightness_pct: 100
               transition: 3
         else:
           - action: light.turn_off
@@ -99,6 +97,9 @@ automation:
           {{ targets_zap_wled and not has_explicit_style }}
     actions:
       - variables:
+          has_explicit_bri: >-
+            {% set sd = trigger.event.data.service_data | default({}) %}
+            {{ sd.brightness is defined or sd.brightness_pct is defined }}
           requested_bri: >-
             {% set sd = trigger.event.data.service_data | default({}) %}
             {% if sd.brightness is defined %}
@@ -106,7 +107,7 @@ automation:
             {% elif sd.brightness_pct is defined %}
               {{ [[((sd.brightness_pct | float(100)) * 255 / 100) | round(0) | int, 1] | max, 255] | min }}
             {% else %}
-              255
+              0
             {% endif %}
       - wait_for_trigger:
           - trigger: state
@@ -115,15 +116,31 @@ automation:
         timeout:
           milliseconds: 300
         continue_on_timeout: true
-      - action: light.turn_on
-        target:
-          entity_id: light.wled
-        data:
-          effect: Solid
-          rgbw_color:
-            - 255
-            - 181
-            - 110
-            - 255
-          brightness: "{{ requested_bri }}"
-          transition: 3
+      - if:
+          - condition: template
+            value_template: "{{ has_explicit_bri }}"
+        then:
+          - action: light.turn_on
+            target:
+              entity_id: light.wled
+            data:
+              effect: Solid
+              rgbw_color:
+                - 255
+                - 181
+                - 110
+                - 255
+              brightness: "{{ requested_bri }}"
+              transition: 3
+        else:
+          - action: light.turn_on
+            target:
+              entity_id: light.wled
+            data:
+              effect: Solid
+              rgbw_color:
+                - 255
+                - 181
+                - 110
+                - 255
+              transition: 3
