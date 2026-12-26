@@ -1,9 +1,13 @@
 # package: lobby_wled
-# Version: 1.0.0
+# Version: 1.1.0
 # Last Updated: 2026-12-26
-# Purpose: Светильник прихожей на базе WLED (ESP8266MOD, 192.168.88.157, 120 LED TM1814 RGBW):
+# Purpose: Освещение прихожей (верхний свет WiZ + светильник WLED ESP8266MOD 192.168.88.157, 120 LED TM1814 RGBW):
+#          - левая клавиша Aqara switch-lobby (single_left) -> строго верхний свет light.wiz_tunable_white_a347d1
+#            (100%, 4000 K, переход 8 с вкл / 3 с выкл, без задевания WLED по area_id: lobby);
+#          - правая клавиша Aqara switch-lobby (single_right) -> плавное переключение светильника light.wled_lobby
+#            (тёплый белый [255, 181, 110, 255], Solid, 8 с вкл / 3 с выкл);
 #          - плавное включение тёплого света ([255, 181, 110, 255], Solid, переход 8 с)
-#            при любом стандартном вызове light.turn_on / light.toggle (из Алисы, UI HA и др.);
+#            при любом стандартном вызове light.turn_on / light.toggle на light.wled_lobby (из Алисы, UI HA и др.);
 #          - плавное выключение (3 с — аппаратно в контроллере WLED light.tr.dur=30 и в script.lobby_wled_toggle);
 #          - сохранение прямого управления пользовательскими цветами и эффектами WLED.
 
@@ -16,6 +20,8 @@ script:
       и плавное выключение (3 с).
     mode: single
     sequence:
+      - condition: template
+        value_template: "{{ states('light.wled_lobby') in ['on', 'off'] }}"
       - if:
           - condition: state
             entity_id: light.wled_lobby
@@ -41,6 +47,46 @@ script:
               transition: 3
 
 automation:
+  - id: "Прихожая — переключение верхнего света левой клавишей"
+    alias: switch_lobby_left_single_light_lobby_toggle
+    description: >-
+      Одиночное нажатие левой клавиши Aqara switch-lobby в прихожей переключает
+      строго верхний свет light.wiz_tunable_white_a347d1 (без задевания light.wled_lobby).
+      При включении — 100%, 4000 K и переход 8 секунд; при выключении — переход 3 секунды.
+    triggers:
+      - trigger: device
+        domain: mqtt
+        device_id: 5842731e55a6073880a484018c635855
+        type: action
+        subtype: single_left
+    conditions: []
+    actions:
+      - action: light.toggle
+        target:
+          entity_id: light.wiz_tunable_white_a347d1
+        data:
+          brightness_pct: 100
+          color_temp_kelvin: 4000
+          transition: "{{ 8 if is_state('light.wiz_tunable_white_a347d1', 'off') else 3 }}"
+    mode: single
+
+  - id: "Прихожая — переключение светильника WLED правой клавишей"
+    alias: switch_lobby_right_single_wled_lobby_toggle
+    description: >-
+      Одиночное нажатие правой клавиши Aqara switch-lobby в прихожей переключает
+      светильник WLED (light.wled_lobby): плавное включение тёплого света
+      ([255, 181, 110, 255], Solid, 100%, переход 8 с) и плавное выключение (3 с).
+    triggers:
+      - trigger: device
+        domain: mqtt
+        device_id: 5842731e55a6073880a484018c635855
+        type: action
+        subtype: single_right
+    conditions: []
+    actions:
+      - action: script.lobby_wled_toggle
+    mode: single
+
   - id: "Прихожая — плавное включение тёплого света WLED"
     alias: lobby_wled_warm_soft_on
     description: >-
