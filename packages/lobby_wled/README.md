@@ -17,7 +17,7 @@
 | Выключатель прихожей | Aqara D1 `QBKG26LM`, три клавиши (`decoupled`), Device ID `5842731e55a6073880a484018c635855` |
 | Верхний свет (`single_left`) | `light.wiz_tunable_white_a347d1` (`light_lobby`, в УДЯ — **`Свет`** в **`Прихожая`**): `100%`, `4000 K`, вкл `8 с` / выкл `3 с` |
 | Контроллер WLED (`single_right`) | `ESP8266MOD` (`4 MB` Flash, MAC `E8:DB:84:98:8C:D2`, статика `192.168.88.157`), `WLED 0.15.4` (`ESP8266_0154_SLIM`, `vid: 2612170`, `160 MHz`) |
-| Лента | `120` LED `TM1814` RGBW (`type: 31`, `GPIO2`, `42 FPS`, `ref: true`, гамма `2.8`) |
+| Лента | `120` LED `TM1814` RGBW (`type: 31`, пин **RX** / `pin: [3]` I2S DMA — без блокировки старта загрузчика, `42 FPS`, `ref: true`, гамма `2.8`) |
 | Светильник WLED | `light.wled_lobby` (в УДЯ — **`Светильник`** в **`Прихожая`**, `devices.types.light`): `[255, 181, 110, 255]`, `Solid`, вкл `8 с` / выкл `3 с` |
 | Автоматизации | `automation.switch_lobby_left_single_light_lobby_toggle`, `automation.switch_lobby_right_single_wled_lobby_toggle`, `automation.lobby_wled_warm_soft_on` |
 | Скрипт переключения | `script.lobby_wled_toggle` |
