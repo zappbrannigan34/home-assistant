@@ -1,13 +1,13 @@
 # package: lobby_wled
-# Version: 1.1.0
+# Version: 1.1.1
 # Last Updated: 2026-12-26
-# Purpose: Освещение прихожей (верхний свет WiZ + светильник WLED ESP8266MOD 192.168.88.157, 120 LED TM1814 RGBW):
+# Purpose: Освещение прихожей (верхний свет WiZ + светильник WLED ESP8266MOD 192.168.88.157, 2x60 LED TM1814 RGBW):
 #          - левая клавиша Aqara switch-lobby (single_left) -> строго верхний свет light.wiz_tunable_white_a347d1
 #            (100%, 4000 K, переход 8 с вкл / 3 с выкл, без задевания WLED по area_id: lobby);
 #          - правая клавиша Aqara switch-lobby (single_right) -> плавное переключение светильника light.wled_lobby
-#            (тёплый белый [255, 181, 110, 255], Solid, 8 с вкл / 3 с выкл);
+#            (тёплый белый [255, 181, 110, 255], Solid, с сохранением последней яркости, 8 с вкл / 3 с выкл);
 #          - плавное включение тёплого света ([255, 181, 110, 255], Solid, переход 8 с)
-#            при любом стандартном вызове light.turn_on / light.toggle на light.wled_lobby (из Алисы, UI HA и др.);
+#            с сохранением той яркости, которая была до выключения (либо явно запрошенной в команде);
 #          - плавное выключение (3 с — аппаратно в контроллере WLED light.tr.dur=30 и в script.lobby_wled_toggle);
 #          - сохранение прямого управления пользовательскими цветами и эффектами WLED.
 
@@ -16,7 +16,7 @@ script:
     alias: "Прихожая: плавное переключение светильника WLED"
     description: >-
       Переключает светильник WLED в прихожей (light.wled_lobby):
-      плавное включение тёплого света ([255, 181, 110, 255], 100%, 8 с)
+      плавное включение тёплого света ([255, 181, 110, 255], на последней яркости до выключения, 8 с)
       и плавное выключение (3 с).
     mode: single
     sequence:
@@ -37,7 +37,6 @@ script:
                 - 181
                 - 110
                 - 255
-              brightness_pct: 100
               transition: 8
         else:
           - action: light.turn_off
@@ -75,7 +74,7 @@ automation:
     description: >-
       Одиночное нажатие правой клавиши Aqara switch-lobby в прихожей переключает
       светильник WLED (light.wled_lobby): плавное включение тёплого света
-      ([255, 181, 110, 255], Solid, 100%, переход 8 с) и плавное выключение (3 с).
+      ([255, 181, 110, 255], Solid, на последней яркости до выключения, переход 8 с) и плавное выключение (3 с).
     triggers:
       - trigger: device
         domain: mqtt
@@ -138,6 +137,9 @@ automation:
           {{ targets_lobby_wled and not has_explicit_style }}
     actions:
       - variables:
+          has_explicit_bri: >-
+            {% set sd = trigger.event.data.service_data | default({}) %}
+            {{ sd.brightness is defined or sd.brightness_pct is defined }}
           requested_bri: >-
             {% set sd = trigger.event.data.service_data | default({}) %}
             {% if sd.brightness is defined %}
@@ -145,7 +147,7 @@ automation:
             {% elif sd.brightness_pct is defined %}
               {{ [[((sd.brightness_pct | float(100)) * 255 / 100) | round(0) | int, 1] | max, 255] | min }}
             {% else %}
-              255
+              0
             {% endif %}
       - wait_for_trigger:
           - trigger: state
@@ -154,15 +156,31 @@ automation:
         timeout:
           milliseconds: 300
         continue_on_timeout: true
-      - action: light.turn_on
-        target:
-          entity_id: light.wled_lobby
-        data:
-          effect: Solid
-          rgbw_color:
-            - 255
-            - 181
-            - 110
-            - 255
-          brightness: "{{ requested_bri }}"
-          transition: 8
+      - if:
+          - condition: template
+            value_template: "{{ has_explicit_bri }}"
+        then:
+          - action: light.turn_on
+            target:
+              entity_id: light.wled_lobby
+            data:
+              effect: Solid
+              rgbw_color:
+                - 255
+                - 181
+                - 110
+                - 255
+              brightness: "{{ requested_bri }}"
+              transition: 8
+        else:
+          - action: light.turn_on
+            target:
+              entity_id: light.wled_lobby
+            data:
+              effect: Solid
+              rgbw_color:
+                - 255
+                - 181
+                - 110
+                - 255
+              transition: 8
