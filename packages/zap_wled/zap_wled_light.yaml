@@ -1,0 +1,129 @@
+# package: zap_wled
+# Version: 1.0.0
+# Last Updated: 2026-12-26
+# Purpose: Светильник комнаты Зап на базе WLED (ESP8266, 192.168.88.156, 180 LED TM1814 RGBW, light.wled):
+#          - плавный пуск тёплого света ([255, 181, 110, 255], Solid, переход 3 с)
+#            при любом стандартном вызове light.turn_on / light.toggle из состояния off
+#            (из Алисы, будильника wakeup, UI HA и др.) с сохранением запрошенной яркости;
+#          - плавный стоп (3 с — аппаратно в контроллере WLED light.tr.dur=30 и в script.zap_wled_toggle);
+#          - сохранение прямого управления пользовательскими цветами и эффектами WLED.
+
+script:
+  zap_wled_toggle:
+    alias: "Зап: плавное переключение света WLED (3 с)"
+    description: >-
+      Переключает ленту WLED в комнате Зап (light.wled):
+      плавное включение тёплого света ([255, 181, 110, 255], 100%, 3 с)
+      и плавное выключение (3 с).
+    mode: single
+    sequence:
+      - condition: template
+        value_template: "{{ states('light.wled') in ['on', 'off'] }}"
+      - if:
+          - condition: state
+            entity_id: light.wled
+            state: "off"
+        then:
+          - action: light.turn_on
+            target:
+              entity_id: light.wled
+            data:
+              effect: Solid
+              rgbw_color:
+                - 255
+                - 181
+                - 110
+                - 255
+              brightness_pct: 100
+              transition: 3
+        else:
+          - action: light.turn_off
+            target:
+              entity_id: light.wled
+            data:
+              transition: 3
+
+automation:
+  - id: "Зап — плавное включение тёплого света WLED"
+    alias: zap_wled_warm_soft_on
+    description: >-
+      При включении выключенного света light.wled стандартной командой
+      light.turn_on / light.toggle (из Алисы, будильника wakeup или интерфейса HA
+      без явного цвета/эффекта) дожидается первичного подтверждения старта и плавно
+      за 3 секунды выводит ленту TM1814 в эталонный тёплый белый свет [255, 181, 110, 255] (Solid).
+      Плавное выключение за 3 секунды выполняется аппаратно контроллером WLED (tr.dur=30).
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: event
+        event_type: call_service
+        event_data:
+          domain: light
+          service: turn_on
+      - trigger: event
+        event_type: call_service
+        event_data:
+          domain: light
+          service: toggle
+    conditions:
+      - condition: state
+        entity_id: light.wled
+        state: "off"
+      - condition: template
+        value_template: >-
+          {% set ctx = trigger.event.context %}
+          {% set self_id = this.context.id | default('') %}
+          {{ ctx.id != self_id and ctx.parent_id != self_id }}
+      - condition: template
+        value_template: >-
+          {% set sd = trigger.event.data.service_data | default({}) %}
+          {% set eids = [sd.entity_id] if sd.entity_id is string else (sd.entity_id | default([])) %}
+          {% set dids = [sd.device_id] if sd.device_id is string else (sd.device_id | default([])) %}
+          {% set targets_zap_wled = (
+               'light.wled' in eids
+               or '17d0632488eb20d6c3f9d06f093a69d7' in eids
+               or 'd38f8f3a6983f3dae33a1d7d83e2a11d' in dids
+             ) %}
+          {% set has_explicit_style = (
+               sd.rgbw_color is defined
+               or sd.rgb_color is defined
+               or sd.rgbww_color is defined
+               or sd.hs_color is defined
+               or sd.xy_color is defined
+               or sd.color_temp_kelvin is defined
+               or sd.color_temp is defined
+               or sd.white is defined
+               or sd.effect is defined
+               or sd.transition is defined
+             ) %}
+          {{ targets_zap_wled and not has_explicit_style }}
+    actions:
+      - variables:
+          requested_bri: >-
+            {% set sd = trigger.event.data.service_data | default({}) %}
+            {% if sd.brightness is defined %}
+              {{ [[sd.brightness | int(255), 1] | max, 255] | min }}
+            {% elif sd.brightness_pct is defined %}
+              {{ [[((sd.brightness_pct | float(100)) * 255 / 100) | round(0) | int, 1] | max, 255] | min }}
+            {% else %}
+              255
+            {% endif %}
+      - wait_for_trigger:
+          - trigger: state
+            entity_id: light.wled
+            to: "on"
+        timeout:
+          milliseconds: 300
+        continue_on_timeout: true
+      - action: light.turn_on
+        target:
+          entity_id: light.wled
+        data:
+          effect: Solid
+          rgbw_color:
+            - 255
+            - 181
+            - 110
+            - 255
+          brightness: "{{ requested_bri }}"
+          transition: 3
