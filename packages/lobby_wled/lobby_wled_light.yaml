@@ -1,0 +1,122 @@
+# package: lobby_wled
+# Version: 1.0.0
+# Last Updated: 2026-12-26
+# Purpose: Светильник прихожей на базе WLED (ESP8266MOD, 192.168.88.157, 120 LED TM1814 RGBW):
+#          - плавное включение тёплого света ([255, 181, 110, 255], Solid, переход 8 с)
+#            при любом стандартном вызове light.turn_on / light.toggle (из Алисы, UI HA и др.);
+#          - плавное выключение (3 с — аппаратно в контроллере WLED light.tr.dur=30 и в script.lobby_wled_toggle);
+#          - сохранение прямого управления пользовательскими цветами и эффектами WLED.
+
+script:
+  lobby_wled_toggle:
+    alias: "Прихожая: плавное переключение светильника WLED"
+    description: >-
+      Переключает светильник WLED в прихожей (light.wled_lobby):
+      плавное включение тёплого света ([255, 181, 110, 255], 100%, 8 с)
+      и плавное выключение (3 с).
+    mode: single
+    sequence:
+      - if:
+          - condition: state
+            entity_id: light.wled_lobby
+            state: "off"
+        then:
+          - action: light.turn_on
+            target:
+              entity_id: light.wled_lobby
+            data:
+              effect: Solid
+              rgbw_color:
+                - 255
+                - 181
+                - 110
+                - 255
+              brightness_pct: 100
+              transition: 8
+        else:
+          - action: light.turn_off
+            target:
+              entity_id: light.wled_lobby
+            data:
+              transition: 3
+
+automation:
+  - id: "Прихожая — плавное включение тёплого света WLED"
+    alias: lobby_wled_warm_soft_on
+    description: >-
+      При включении выключенного светильника light.wled_lobby стандартной командой
+      light.turn_on / light.toggle (из Алисы или интерфейса HA без явного цвета/эффекта)
+      дожидается первичного подтверждения старта и плавно за 8 секунд выводит ленту
+      TM1814 в эталонный тёплый белый свет [255, 181, 110, 255] (Solid).
+      Плавное выключение за 3 секунды выполняется аппаратно контроллером WLED (tr.dur=30).
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: event
+        event_type: call_service
+        event_data:
+          domain: light
+          service: turn_on
+      - trigger: event
+        event_type: call_service
+        event_data:
+          domain: light
+          service: toggle
+    conditions:
+      - condition: state
+        entity_id: light.wled_lobby
+        state: "off"
+      - condition: template
+        value_template: >-
+          {% set ctx = trigger.event.context %}
+          {% set self_id = this.context.id | default('') %}
+          {{ ctx.id != self_id and ctx.parent_id != self_id }}
+      - condition: template
+        value_template: >-
+          {% set sd = trigger.event.data.service_data | default({}) %}
+          {% set eids = [sd.entity_id] if sd.entity_id is string else (sd.entity_id | default([])) %}
+          {% set dids = [sd.device_id] if sd.device_id is string else (sd.device_id | default([])) %}
+          {% set targets_lobby_wled = ('light.wled_lobby' in eids) or ('7b0afe689441420683c177e3647ca7b3' in dids) %}
+          {% set has_explicit_style = (
+               sd.rgbw_color is defined
+               or sd.rgb_color is defined
+               or sd.rgbww_color is defined
+               or sd.hs_color is defined
+               or sd.xy_color is defined
+               or sd.color_temp_kelvin is defined
+               or sd.color_temp is defined
+               or sd.white is defined
+               or sd.effect is defined
+               or sd.transition is defined
+             ) %}
+          {{ targets_lobby_wled and not has_explicit_style }}
+    actions:
+      - variables:
+          requested_bri: >-
+            {% set sd = trigger.event.data.service_data | default({}) %}
+            {% if sd.brightness is defined %}
+              {{ [[sd.brightness | int(255), 1] | max, 255] | min }}
+            {% elif sd.brightness_pct is defined %}
+              {{ [[((sd.brightness_pct | float(100)) * 255 / 100) | round(0) | int, 1] | max, 255] | min }}
+            {% else %}
+              255
+            {% endif %}
+      - wait_for_trigger:
+          - trigger: state
+            entity_id: light.wled_lobby
+            to: "on"
+        timeout:
+          milliseconds: 300
+        continue_on_timeout: true
+      - action: light.turn_on
+        target:
+          entity_id: light.wled_lobby
+        data:
+          effect: Solid
+          rgbw_color:
+            - 255
+            - 181
+            - 110
+            - 255
+          brightness: "{{ requested_bri }}"
+          transition: 8

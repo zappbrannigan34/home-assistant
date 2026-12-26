@@ -1,6 +1,6 @@
 # package: power_recovery
-# Version: 1.0.0
-# Last Updated: 2026-12-08
+# Version: 1.1.0
+# Last Updated: 2026-12-26
 # Purpose: Отказоустойчивое восстановление после отключения электропитания и холодного старта HA:
 #          1) отказоустойчивая группа штор комнаты Зап (cover.curtain_zap_group);
 #          2) автоматическая догрузка застрявших в setup_retry локальных интеграций (WLED, Shelly EM, Canon IPP);
@@ -44,6 +44,7 @@ automation:
             - repeat:
                 for_each:
                   - light.wled
+                  - light.wled_lobby
                   - switch.rozetki
                   - sensor.canon_bx110_series
                 sequence:
@@ -64,7 +65,7 @@ automation:
   - id: "Восстановление питания: диагностический отчёт после старта HA"
     alias: power_recovery_post_boot_report
     description: >-
-      Через 4м15с после старта HA проверяет 27 активных штатных 220В/сетевых устройств
+      Через 4м15с после старта HA проверяет 28 активных штатных 220В/сетевых устройств
       и при наличии недоступных отправляет одно тихое сообщение через script.notify_dispatch (p2_maintenance).
     mode: single
     triggers:
@@ -80,6 +81,7 @@ automation:
             light.wiz_tunable_white_a3605d: "Ева: свет"
             light.wiz_tunable_white_a3437f: "Кухня: свет"
             light.wiz_tunable_white_a347d1: "Прихожая: свет"
+            light.wled_lobby: "Прихожая: светильник WLED"
             light.light_corridor: "Коридор: свет"
             light.light_bathroom: "Ванная: свет"
             switch.smart_din_rail_meter_at4p_socket_1: "Щиток: ввод AT4P"
