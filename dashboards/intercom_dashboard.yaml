@@ -1,0 +1,151 @@
+title: Интерком
+views:
+  - title: Интерком
+    path: overview
+    icon: mdi:bullhorn
+    cards:
+      # 1. Голосовой интерком (рация Push-to-Talk)
+      - type: custom:voice-announcement-card
+        layout: vertical
+        recording_mode: toggle
+        selection_mode: multiple
+        target_style: grid
+        auto_play: false
+        announce: true
+        show_timer: true
+        max_duration: 60
+        min_duration: 0.5
+        entities:
+          - entity: media_player.yandex_station_m10shx5007zscb
+            name: Ева
+            icon: mdi:account-child
+            color: pink
+          - entity: media_player.yandex_station_m105j4010yy1mk
+            name: Зап
+            icon: mdi:desktop-classic
+            color: blue
+          - entity: media_player.yandex_station_m10m1z500jwy0g
+            name: Кухня
+            icon: mdi:silverware-fork-knife
+            color: orange
+          - entity: media_player.yandex_station_m10d6y300nzacg
+            name: Новая
+            icon: mdi:speaker
+            color: teal
+
+      # 2. Быстрые вызовы Евы в 1 нажатие
+      - type: grid
+        title: Быстрый вызов Евы
+        columns: 2
+        square: false
+        cards:
+          - type: button
+            name: Позвони маме! (100% + тел.)
+            icon: mdi:phone-alert
+            tap_action:
+              action: perform-action
+              perform_action: script.intercom_wake_eva_combo
+              data:
+                message: "Ева, позвони маме!"
+          - type: button
+            name: Позвони папе! (100% + тел.)
+            icon: mdi:phone-alert-outline
+            tap_action:
+              action: perform-action
+              perform_action: script.intercom_wake_eva_combo
+              data:
+                message: "Ева, позвони папе!"
+          - type: button
+            name: Ева, просыпайся! (100%)
+            icon: mdi:alarm-light
+            tap_action:
+              action: perform-action
+              perform_action: script.intercom_say_text
+              data:
+                target: "Станция Мини ева"
+                volume: 100
+                message: "Ева, просыпайся!"
+          - type: button
+            name: Пора кушать! (100%)
+            icon: mdi:silverware-fork-knife
+            tap_action:
+              action: perform-action
+              perform_action: script.intercom_say_text
+              data:
+                target: "Станция Мини ева"
+                volume: 100
+                message: "Ева, пора кушать!"
+          - type: button
+            name: Пробить телефон Евы
+            icon: mdi:cellphone-sound
+            tap_action:
+              action: perform-action
+              perform_action: script.intercom_wake_eva_phone
+              data:
+                message: "Ева, срочно позвони родителям!"
+          - type: button
+            name: Звонок на колонку Евы
+            icon: mdi:phone-outgoing
+            tap_action:
+              action: url
+              url_path: "ya-search-app-open://path?uri=messenger://call/create/private?device_id=M10SHX5007ZSCB"
+
+      # 3. Произвольный текст → голос Алисы + настройки громкости
+      - type: entities
+        title: Текст голосом Алисы и громкость
+        show_header_toggle: false
+        entities:
+          - entity: input_select.intercom_target
+            name: Куда сказать
+          - entity: input_text.intercom_message
+            name: Фраза
+          - entity: input_number.intercom_volume
+            name: Громкость объявлений и рации
+          - entity: input_boolean.intercom_voice_boost_volume
+            name: Поднимать громкость для рации
+
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Сказать голосом Алисы
+            icon: mdi:account-voice
+            tap_action:
+              action: perform-action
+              perform_action: script.intercom_say_text
+          - type: button
+            name: Поднять трубку у Евы
+            icon: mdi:phone-in-talk
+            tap_action:
+              action: perform-action
+              perform_action: script.intercom_eva_auto_answer
+
+      # 4. Живой контроль комнаты Евы
+      - type: entities
+        title: Комната Евы — живой статус
+        show_header_toggle: false
+        entities:
+          - entity: person.eva
+            name: Ева (присутствие)
+          - entity: media_player.yandex_station_m10shx5007zscb
+            name: Станция Мини ева
+          - entity: binary_sensor.sensor_eva_occupancy
+            name: Движение в комнате
+          - entity: sensor.sensor_eva_occupancy_level
+            name: Уровень активности
+          - entity: binary_sensor.sensor_eva_noise_detected
+            name: Звук в комнате
+          - entity: sensor.sensor_eva_noise
+            name: Уровень шума
+          - entity: sensor.sensor_eva_illuminance
+            name: Освещённость
+          - entity: input_text.intercom_last_log
+            name: Последнее объявление
+
+      # 5. Краткая памятка
+      - type: markdown
+        title: Как пользоваться
+        content: |
+          - **Голосовой интерком (рация):** выберите колонку сверху, нажмите на микрофон, продиктуйте фразу и нажмите отправку. Громкость автоматически поднимется до заданной ползунком и вернётся обратно после воспроизведения.
+          - **Текст голосом Алисы:** введите фразу и нажмите «Сказать голосом Алисы» (или используйте быстрые кнопки).
+          - **Живой двусторонний разговор:** нажмите «Звонок на колонку Евы» (откроется звонок в приложении Яндекса) или используйте «Радионяню» в приложении «Дом с Алисой». Если Ева спит и не отвечает, кнопка «Поднять трубку у Евы» отправит на колонку команду принять вызов.
+          - **Микрофон:** работает только по адресу `https://hass.zapbrannigan.org` или из приложения Home Assistant.

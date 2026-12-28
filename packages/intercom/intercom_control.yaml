@@ -1,0 +1,472 @@
+# =============================================================================
+# Пакет: intercom — Голосовой и текстовый интерком по квартире + будильник Еве
+# Версия: 1.0.0
+# =============================================================================
+# Назначение:
+# - Озвучка произвольных и быстрых фраз голосом Алисы на выбранную Яндекс.Станцию
+#   (или все 4 колонки) с заданной громкостью и автовозвратом прежней громкости
+#   средствами локального протокола Glagol (AlexxIT/YandexStation).
+# - Реле для голосовых записей из интеграции Voice Announcement (Cheerpipe/ha-voice-announcement):
+#   при auto_play: false перехватывает событие voice_announcement_recorded, поднимает
+#   громкость целевых колонок до заданной, проигрывает MP3 с голосом и возвращает
+#   исходную громкость/mute обратно.
+# - Пробой беззвучного режима / DND на телефоне Евы (Samsung Galaxy A35) через
+#   notify.mobile_app_eva (поток alarm_stream_max + TTS).
+# - Комбинированный вызов Евы (Станция Мини ева 100% + пробой телефона) и
+#   быстрый автоответ на входящий звонок Алисы («Сними трубку»).
+#
+# Правило персистентности (AI_GUIDELINES.md):
+# - input_* объявлены БЕЗ initial:, чтобы выбранная колонка, громкость и настройки
+#   сохранялись между перезапусками Home Assistant.
+# =============================================================================
+
+input_select:
+  intercom_target:
+    name: "Колонка для объявления"
+    icon: mdi:speaker-multiple
+    options:
+      - "Станция Мини ева"
+      - "Станция Мини zap"
+      - "Станция Мини кухня"
+      - "Станция Мини new"
+      - "Все колонки"
+
+input_text:
+  intercom_message:
+    name: "Текст для озвучки"
+    icon: mdi:message-text
+    max: 255
+
+  intercom_last_log:
+    name: "Последнее объявление"
+    icon: mdi:history
+    max: 255
+
+input_number:
+  intercom_volume:
+    name: "Громкость объявления"
+    icon: mdi:volume-high
+    min: 10
+    max: 100
+    step: 5
+    unit_of_measurement: "%"
+    mode: slider
+
+input_boolean:
+  intercom_voice_boost_volume:
+    name: "Автогромкость для голосового интеркома"
+    icon: mdi:bullhorn
+
+script:
+  # ---------------------------------------------------------------------------
+  # 1. Текст → голос Алисы (с автовозвратом громкости средствами Glagol)
+  # ---------------------------------------------------------------------------
+  intercom_say_text:
+    alias: "Интерком: произнести текст голосом Алисы"
+    icon: mdi:account-voice
+    mode: queued
+    max: 5
+    fields:
+      message:
+        name: "Текст фразы"
+        description: "Если не указан — берётся из input_text.intercom_message."
+        required: false
+        selector:
+          text:
+      target:
+        name: "Колонка или группа"
+        description: "Название из списка input_select.intercom_target или entity_id медиаплеера."
+        required: false
+        selector:
+          text:
+      volume:
+        name: "Громкость (%)"
+        description: "От 10 до 100. Если не указана — берётся из input_number.intercom_volume."
+        required: false
+        selector:
+          number:
+            min: 10
+            max: 100
+            step: 5
+    sequence:
+      - variables:
+          text_to_say: >-
+            {{ (message if (message is defined and message | string | trim != '')
+                else states('input_text.intercom_message')) | string | trim }}
+          target_choice: >-
+            {{ (target if (target is defined and target | string | trim != '')
+                else states('input_select.intercom_target')) | string | trim }}
+          vol_pct_raw: >-
+            {{ (volume if (volume is defined and volume is not none and volume | string | trim != '')
+                else states('input_number.intercom_volume')) | float(100) }}
+          vol_pct: "{{ [10, [vol_pct_raw, 100] | min] | max | int }}"
+          vol_level: "{{ (vol_pct / 100.0) | round(2) }}"
+          speaker_map:
+            "Станция Мини ева":
+              - media_player.yandex_station_m10shx5007zscb
+            "Станция Мини zap":
+              - media_player.yandex_station_m105j4010yy1mk
+            "Станция Мини кухня":
+              - media_player.yandex_station_m10m1z500jwy0g
+            "Станция Мини new":
+              - media_player.yandex_station_m10d6y300nzacg
+            "Все колонки":
+              - media_player.yandex_station_m10shx5007zscb
+              - media_player.yandex_station_m105j4010yy1mk
+              - media_player.yandex_station_m10m1z500jwy0g
+              - media_player.yandex_station_m10d6y300nzacg
+          resolved_targets: >-
+            {% if target_choice in speaker_map %}
+              {{ speaker_map[target_choice] }}
+            {% elif target_choice.startswith('media_player.') %}
+              {{ [target_choice] }}
+            {% else %}
+              {{ ['media_player.yandex_station_m10shx5007zscb'] }}
+            {% endif %}
+          online_targets: >-
+            {% set ns = namespace(items=[]) %}
+            {% for e in resolved_targets %}
+              {% if states(e) not in ['unavailable', 'unknown', 'none', ''] %}
+                {% set ns.items = ns.items + [e] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.items }}
+      - if:
+          - condition: template
+            value_template: "{{ text_to_say == '' or (online_targets | length) == 0 }}"
+        then:
+          - stop: "Пустой текст или целевые колонки недоступны"
+      - repeat:
+          for_each: "{{ online_targets }}"
+          sequence:
+            - action: media_player.play_media
+              continue_on_error: true
+              target:
+                entity_id: "{{ repeat.item }}"
+              data:
+                media_content_id: "{{ text_to_say }}"
+                media_content_type: text
+                extra:
+                  volume_level: "{{ vol_level }}"
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.intercom_last_log
+        data:
+          value: "{{ (now().strftime('%H:%M') ~ ' · Текст · ' ~ target_choice ~ ' · ' ~ vol_pct ~ '% · ' ~ text_to_say)[:255] }}"
+
+  # ---------------------------------------------------------------------------
+  # 2. Воспроизведение голосовой записи (рация) с поднятием и возвратом громкости
+  # ---------------------------------------------------------------------------
+  intercom_play_voice_with_volume:
+    alias: "Интерком: воспроизвести голосовую запись с автовозвратом громкости"
+    icon: mdi:microphone-message
+    mode: queued
+    max: 5
+    fields:
+      media_source_id:
+        name: "Media Source ID"
+        required: true
+        selector:
+          text:
+      targets:
+        name: "Целевые медиаплееры"
+        required: true
+      duration:
+        name: "Длительность записи (с)"
+        required: false
+        selector:
+          number:
+            min: 0.5
+            max: 120
+            step: 0.1
+      user_label:
+        name: "Отправитель"
+        required: false
+        selector:
+          text:
+    sequence:
+      - variables:
+          target_list: >-
+            {% if targets is string %}
+              {{ [targets] }}
+            {% elif targets is iterable %}
+              {{ targets | list }}
+            {% else %}
+              {{ [] }}
+            {% endif %}
+          online_targets: >-
+            {% set ns = namespace(items=[]) %}
+            {% for e in target_list %}
+              {% if states(e) not in ['unavailable', 'unknown', 'none', ''] %}
+                {% set ns.items = ns.items + [e] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.items }}
+          boost_enabled: "{{ is_state('input_boolean.intercom_voice_boost_volume', 'on') }}"
+          vol_pct: "{{ [10, [states('input_number.intercom_volume') | float(100), 100] | min] | max | int }}"
+          target_vol: "{{ (vol_pct / 100.0) | round(2) }}"
+          clip_dur: "{{ [duration | default(3, true) | float(3), 1.0] | max }}"
+          sender: "{{ user_label | default('HA', true) | string | trim }}"
+          # Снимок исходной громкости и mute ДО изменения (выполняется строго последовательно в mode: queued)
+          prev_vols: >-
+            {% set ns = namespace(d={}) %}
+            {% for e in online_targets %}
+              {% set v = state_attr(e, 'volume_level') %}
+              {% set ns.d = dict(ns.d, **{e: (v | float(0.3) | round(2))}) %}
+            {% endfor %}
+            {{ ns.d }}
+          prev_mutes: >-
+            {% set ns = namespace(d={}) %}
+            {% for e in online_targets %}
+              {% set m = state_attr(e, 'is_volume_muted') == true %}
+              {% set ns.d = dict(ns.d, **{e: m}) %}
+            {% endfor %}
+            {{ ns.d }}
+      - if:
+          - condition: template
+            value_template: "{{ (online_targets | length) == 0 or (media_source_id | string | trim) == '' }}"
+        then:
+          - stop: "Нет доступных колонок или пустой media_source_id"
+      # 2a. При включённой автогромкости — снять mute и поднять громкость до заданной
+      - if:
+          - condition: template
+            value_template: "{{ boost_enabled }}"
+        then:
+          - repeat:
+              for_each: "{{ online_targets }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: "{{ prev_mutes.get(repeat.item, false) }}"
+                  then:
+                    - action: media_player.volume_mute
+                      continue_on_error: true
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        is_volume_muted: false
+                - action: media_player.volume_set
+                  continue_on_error: true
+                  target:
+                    entity_id: "{{ repeat.item }}"
+                  data:
+                    volume_level: "{{ target_vol }}"
+          - delay:
+              milliseconds: 500
+      # 2b. Запустить воспроизведение голосовой MP3-записи на целевых колонках
+      - repeat:
+          for_each: "{{ online_targets }}"
+          sequence:
+            - action: media_player.play_media
+              continue_on_error: true
+              target:
+                entity_id: "{{ repeat.item }}"
+              data:
+                media_content_id: "{{ media_source_id }}"
+                media_content_type: "audio/mpeg"
+      # 2c. Если громкость поднимали — дождаться окончания клипа и вернуть прежнюю громкость
+      - if:
+          - condition: template
+            value_template: "{{ boost_enabled }}"
+        then:
+          # Дать колонке время на старт буферизации локального HTTP-потока
+          - wait_template: >-
+              {% set ns = namespace(any_playing=false) %}
+              {% for e in online_targets %}
+                {% if is_state(e, 'playing') %}
+                  {% set ns.any_playing = true %}
+                {% endif %}
+              {% endfor %}
+              {{ ns.any_playing }}
+            timeout:
+              seconds: 5
+            continue_on_timeout: true
+          - if:
+              - condition: template
+                value_template: "{{ wait.completed }}"
+            then:
+              # Ждём завершения воспроизведения на всех колонках, но не дольше clip_dur + 8 с
+              - wait_template: >-
+                  {% set ns = namespace(any_playing=false) %}
+                  {% for e in online_targets %}
+                    {% if is_state(e, 'playing') %}
+                      {% set ns.any_playing = true %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ not ns.any_playing }}
+                timeout:
+                  seconds: "{{ ([clip_dur + 8, 65] | min) | round(0, 'ceil') | int }}"
+                continue_on_timeout: true
+              - delay:
+                  milliseconds: 500
+            else:
+              # Фолбэк для очень коротких клипов, не успевших обновить state=playing
+              - delay:
+                  seconds: "{{ ([clip_dur + 3, 30] | min) | round(0, 'ceil') | int }}"
+          # Возврат сохранённой громкости и mute
+          - repeat:
+              for_each: "{{ online_targets }}"
+              sequence:
+                - action: media_player.volume_set
+                  continue_on_error: true
+                  target:
+                    entity_id: "{{ repeat.item }}"
+                  data:
+                    volume_level: "{{ prev_vols.get(repeat.item, 0.3) }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ prev_mutes.get(repeat.item, false) }}"
+                  then:
+                    - action: media_player.volume_mute
+                      continue_on_error: true
+                      target:
+                        entity_id: "{{ repeat.item }}"
+                      data:
+                        is_volume_muted: true
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.intercom_last_log
+        data:
+          value: >-
+            {{ (now().strftime('%H:%M') ~ ' · Голос (' ~ sender ~ ') · '
+                ~ (vol_pct ~ '%' if boost_enabled else 'тек. громкость')
+                ~ ' · ' ~ (clip_dur | round(1)) ~ ' с · '
+                ~ (online_targets | length) ~ ' кол.')[:255] }}
+
+  # ---------------------------------------------------------------------------
+  # 3. Пробой беззвучного режима / DND на телефоне Евы (Samsung Galaxy A35)
+  # ---------------------------------------------------------------------------
+  intercom_wake_eva_phone:
+    alias: "Интерком: пробить беззвучный режим на телефоне Евы"
+    icon: mdi:phone-alert
+    mode: single
+    fields:
+      message:
+        name: "Текст для озвучки и уведомления"
+        required: false
+        selector:
+          text:
+    sequence:
+      - variables:
+          wake_text: >-
+            {{ (message if (message is defined and message | string | trim != '')
+                else 'Ева, срочно позвони родителям!') | string | trim }}
+      # 3a. Озвучка TTS в потоке будильника на максимальной громкости (пробой беззвучного / DND)
+      - action: notify.mobile_app_eva
+        continue_on_error: true
+        data:
+          message: "TTS"
+          data:
+            ttl: 0
+            priority: high
+            media_stream: alarm_stream_max
+            tts_text: "{{ wake_text }}"
+      # 3b. Громкое уведомление на экран блокировки в канале alarm_stream_max
+      - action: notify.mobile_app_eva
+        continue_on_error: true
+        data:
+          title: "📣 Срочно позвони родителям!"
+          message: "{{ wake_text }}"
+          data:
+            ttl: 0
+            priority: high
+            channel: alarm_stream_max
+            importance: high
+            tag: "intercom_wake_eva"
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.intercom_last_log
+        data:
+          value: "{{ (now().strftime('%H:%M') ~ ' · Телефон Евы (alarm) · ' ~ wake_text)[:255] }}"
+
+  # ---------------------------------------------------------------------------
+  # 4. Комбинированный вызов Евы: Станция Мини ева (100%) + пробой телефона
+  # ---------------------------------------------------------------------------
+  intercom_wake_eva_combo:
+    alias: "Интерком: срочно разбудить Еву (колонка 100% + телефон)"
+    icon: mdi:bell-alert
+    mode: single
+    fields:
+      message:
+        name: "Фраза"
+        required: false
+        selector:
+          text:
+    sequence:
+      - variables:
+          wake_text: >-
+            {{ (message if (message is defined and message | string | trim != '')
+                else 'Ева, просыпайся! Позвони маме!') | string | trim }}
+      - action: script.intercom_say_text
+        continue_on_error: true
+        data:
+          target: "Станция Мини ева"
+          volume: 100
+          message: "{{ wake_text }}"
+      - action: script.intercom_wake_eva_phone
+        continue_on_error: true
+        data:
+          message: "{{ wake_text }}"
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.intercom_last_log
+        data:
+          value: "{{ (now().strftime('%H:%M') ~ ' · Ева 100% + телефон · ' ~ wake_text)[:255] }}"
+
+  # ---------------------------------------------------------------------------
+  # 5. Помощник для двустороннего звонка через Яндекс: команда «Сними трубку»
+  # ---------------------------------------------------------------------------
+  intercom_eva_auto_answer:
+    alias: "Интерком: принять звонок на Станции Евы"
+    icon: mdi:phone-in-talk
+    mode: single
+    sequence:
+      - if:
+          - condition: template
+            value_template: "{{ states('media_player.yandex_station_m10shx5007zscb') not in ['unavailable', 'unknown', 'none', ''] }}"
+        then:
+          - action: media_player.play_media
+            continue_on_error: true
+            target:
+              entity_id: media_player.yandex_station_m10shx5007zscb
+            data:
+              media_content_id: "Сними трубку"
+              media_content_type: command
+          - action: input_text.set_value
+            continue_on_error: true
+            target:
+              entity_id: input_text.intercom_last_log
+            data:
+              value: "{{ now().strftime('%H:%M') ~ ' · Команда Станции Евы: Сними трубку' }}"
+
+automation:
+  # ---------------------------------------------------------------------------
+  # Реле голосовых записей из карточки Voice Announcement (при auto_play: false)
+  # ---------------------------------------------------------------------------
+  - id: "Интерком: озвучка голосовой записи с автовозвратом громкости"
+    alias: intercom_voice_recording_relay
+    description: >-
+      Перехватывает событие voice_announcement_recorded от Cheerpipe/ha-voice-announcement,
+      поднимает громкость выбранных Яндекс.Станций до input_number.intercom_volume,
+      воспроизводит MP3 с голосом и возвращает исходную громкость обратно.
+    mode: queued
+    max: 5
+    trigger:
+      - platform: event
+        event_type: voice_announcement_recorded
+    condition:
+      - condition: template
+        value_template: >-
+          {{ (trigger.event.data.media_source_id | default('', true) | string | trim) != ''
+             and (trigger.event.data.targets | default([], true) | length) > 0 }}
+    action:
+      - action: script.intercom_play_voice_with_volume
+        data:
+          media_source_id: "{{ trigger.event.data.media_source_id }}"
+          targets: "{{ trigger.event.data.targets }}"
+          duration: "{{ trigger.event.data.duration | default(3, true) | float(3) }}"
+          user_label: "{{ trigger.event.data.user | default('HA', true) }}"
